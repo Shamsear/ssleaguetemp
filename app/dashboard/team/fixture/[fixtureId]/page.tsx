@@ -38,6 +38,7 @@ import {
   findMotmDisplayInfo,
   resolveMotmPlayerName,
 } from '@/lib/tournament/fixture-motm';
+import { resolveTeamFixtureActionPermissions } from '@/lib/tournament/fixture-permissions';
 
 const parseResponseJsonSafe = async (res: Response): Promise<Record<string, any>> => {
   const raw = await res.text();
@@ -257,6 +258,7 @@ export default function FixturePage() {
   const [isSaving, setIsSaving] = useState(false);
   const [canCreateMatchups, setCanCreateMatchups] = useState(false);
   const [canEditMatchups, setCanEditMatchups] = useState(false);
+  const [canEnterResults, setCanEnterResults] = useState(false);
   const [isEditMode, setIsEditMode] = useState(false);
 
   // Result entry state
@@ -1323,35 +1325,27 @@ export default function FixturePage() {
       (currentTeamName && fixture.home_team_name && currentTeamName.toLowerCase() === fixture.home_team_name.toLowerCase());
     const isStrictAway = fixture.away_team_id === currentTeamId ||
       (currentTeamName && fixture.away_team_name && currentTeamName.toLowerCase() === fixture.away_team_name.toLowerCase());
+    const awayFlag = isStrictAway && !isUserAdmin;
 
     setIsHomeTeam(isStrictHome || isUserAdmin);
-    setIsAwayTeam(isStrictAway && !isUserAdmin);
+    setIsAwayTeam(awayFlag);
     setIsAdmin(isUserAdmin);
 
-    // Allow Home team (or Admin) to create initial matchups during home_fixture phase, or either team during fixture_entry phase.
-    // ONCE MATCHUPS ARE CREATED (matchups.length > 0), BOTH Home and Away teams (and Admin) can edit the fixture matchups before the result is completed.
-    const isParticipantOrAdmin = isStrictHome || isStrictAway || isUserAdmin;
-    const isFixtureClosed = phase === 'closed' || fixture.status === 'completed' || fixture.status === 'finalized' || fixture.status === 'closed';
+    const perms = resolveTeamFixtureActionPermissions({
+      phase,
+      fixtureStatus: fixture.status,
+      hasMatchups,
+      isHomeTeam: isStrictHome,
+      isAwayTeam: awayFlag,
+      isAdmin: isUserAdmin,
+    });
 
-    let allowedToCreate = false;
-    let allowedToEdit = false;
-
-    if (isUserAdmin) {
-      allowedToCreate = (phase === 'home_fixture' || phase === 'fixture_entry') && !isFixtureClosed;
-      allowedToEdit = !isFixtureClosed;
-    } else {
-      if (phase === 'home_fixture') {
-        allowedToCreate = isStrictHome && !isFixtureClosed;
-      } else if (phase === 'fixture_entry') {
-        allowedToCreate = isParticipantOrAdmin && !isFixtureClosed;
-      }
-
-      // After home team (or either team) puts fixture, Away team can also edit fixture matchups before result is updated/completed
-      allowedToEdit = isParticipantOrAdmin && !isFixtureClosed;
+    setCanCreateMatchups(perms.canCreateMatchups);
+    setCanEditMatchups(perms.canEditMatchups);
+    setCanEnterResults(perms.canEnterResults);
+    if (!perms.canEditMatchups) {
+      setIsEditMode(false);
     }
-
-    setCanCreateMatchups(allowedToCreate && !hasMatchups);
-    setCanEditMatchups(allowedToEdit && hasMatchups);
   }, [fixture, user, hasMatchups, phase]);
 
   useEffect(() => {
@@ -2981,8 +2975,9 @@ export default function FixturePage() {
                 )}
 
                 {/* Enter / Edit Results Button */}
-                {(isHomeTeam || isAdmin) && (
+                {canEnterResults && (
                   <button
+                    type="button"
                     onClick={() => {
                       if (isResultMode) {
                         setIsResultMode(false);
@@ -3405,8 +3400,8 @@ export default function FixturePage() {
                     })}
                   </div>
 
-                  {/* Enter/Edit Results Button - Only visible during result_entry phase */}
-                  {phase === 'result_entry' && (isHomeTeam || isAdmin) && (
+                  {/* Enter/Edit Results Button - Visible during result_entry phase for both teams (or Admin) */}
+                  {canEnterResults && (
                     <button
                       type="button"
                       onClick={() => {
