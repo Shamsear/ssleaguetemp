@@ -26,12 +26,28 @@ import {
   computeAwayLineupDeadline,
   extractTripleThreatLineupFromMatchups,
   formatTripleThreatLineupCopy,
+  getEffectiveMatchScores,
   getTripleThreatModeDisplay,
   getTripleThreatSidePlayers,
   isRoundStartedFromDeadline,
   resolveTripleThreatMode,
 } from '@/lib/tournament/triple-threat-engine';
 import { formatFixtureShareText } from '@/lib/tournament/fixture-share';
+import {
+  buildMotmCandidates,
+  findMotmDisplayInfo,
+  resolveMotmPlayerName,
+} from '@/lib/tournament/fixture-motm';
+
+const parseResponseJsonSafe = async (res: Response): Promise<Record<string, any>> => {
+  const raw = await res.text();
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return { error: raw };
+  }
+};
 
 const isRealSubmittedLineup = (lineupData: any, isTripleThreatMode: boolean): boolean => {
   const l = lineupData?.success ? lineupData.lineups : null;
@@ -96,6 +112,8 @@ interface Matchup {
   away_original_player_name?: string;
   away_substituted?: boolean;
   away_sub_penalty?: number; // Penalty goals awarded to opponent (2 or 3)
+  home_extra_goals?: number; // Extra/fine goals awarded directly to Home in this match
+  away_extra_goals?: number; // Extra/fine goals awarded directly to Away in this match
   match_mode?: string;
   home_player_ids?: string[];
   home_player_names?: string[];
@@ -108,11 +126,15 @@ interface Matchup {
 interface MatchResultEntry {
   home_goals: number;
   away_goals: number;
+  home_extra_goals?: number;
+  away_extra_goals?: number;
   home_player_goals?: number[];
   away_player_goals?: number[];
 }
 
 const buildInitialMatchResultEntry = (m: Matchup): MatchResultEntry => {
+  const home_extra_goals = Math.max(0, Number(m.home_extra_goals ?? 0) || 0);
+  const away_extra_goals = Math.max(0, Number(m.away_extra_goals ?? 0) || 0);
   const isCoop =
     resolveTripleThreatMode(m as any) === 'coop' ||
     (m.home_player_ids?.length || 0) > 1 ||
@@ -121,6 +143,8 @@ const buildInitialMatchResultEntry = (m: Matchup): MatchResultEntry => {
     return {
       home_goals: m.home_goals ?? 0,
       away_goals: m.away_goals ?? 0,
+      home_extra_goals,
+      away_extra_goals,
     };
   }
   const hLen = Math.max(m.home_player_ids?.length || 0, 2);
@@ -136,6 +160,8 @@ const buildInitialMatchResultEntry = (m: Matchup): MatchResultEntry => {
   return {
     home_goals: home_player_goals.reduce((s, g) => s + g, 0),
     away_goals: away_player_goals.reduce((s, g) => s + g, 0),
+    home_extra_goals,
+    away_extra_goals,
     home_player_goals,
     away_player_goals,
   };
@@ -242,6 +268,7 @@ export default function FixturePage() {
   const [isSubModalOpen, setIsSubModalOpen] = useState(false);
   const [subMatchupIndex, setSubMatchupIndex] = useState<number | null>(null);
   const [subSide, setSubSide] = useState<'home' | 'away' | null>(null);
+  const [subSlotIdx, setSubSlotIdx] = useState<number>(0);
   const [subNewPlayerId, setSubNewPlayerId] = useState<string>('');
   const [subPenaltyAmount, setSubPenaltyAmount] = useState(2); // Penalty goals to award opponent
 
@@ -276,22 +303,31 @@ export default function FixturePage() {
     }
 
     const matchup = matchups[subMatchupIndex];
+    if (!matchup) return;
     const isHome = subSide === 'home';
-    const currentPlayerId = isHome ? matchup.home_player_id : matchup.away_player_id;
-    
+    const sideIds = isHome
+      ? (Array.isArray(matchup.home_player_ids) && matchup.home_player_ids.length > 0 ? matchup.home_player_ids : (matchup.home_player_id ? [matchup.home_player_id] : []))
+      : (Array.isArray(matchup.away_player_ids) && matchup.away_player_ids.length > 0 ? matchup.away_player_ids : (matchup.away_player_id ? [matchup.away_player_id] : []));
+    const currentPlayerId = sideIds[subSlotIdx] || sideIds[0] || (isHome ? matchup.home_player_id : matchup.away_player_id);
+
     const playersList = isHome ? homePlayers : awayPlayers;
-    const currentPlayer = playersList.find(p => p.player_id === currentPlayerId);
-    const newPlayer = playersList.find(p => p.player_id === subNewPlayerId);
+    const squadMap = isHome ? homeSquadById : awaySquadById;
+    const currentPlayer = squadMap.get(currentPlayerId) || playersList.find(p => p.player_id === currentPlayerId);
+    const newPlayer = squadMap.get(subNewPlayerId) || playersList.find(p => p.player_id === subNewPlayerId);
 
     if (currentPlayer && newPlayer) {
-      const outCategory = currentPlayer.category || 'classic';
-      const inCategory = newPlayer.category || 'classic';
+      const outCategory = String(currentPlayer.category || 'classic').toLowerCase();
+      const inCategory = String(newPlayer.category || 'classic').toLowerCase();
 
       const priorities: { [key: string]: number } = {
         '1st': 1,
         '2nd': 2,
         '3rd': 3,
-        '4th': 4
+        '4th': 4,
+        'red': 1,
+        'black': 2,
+        'blue': 3,
+        'white': 4,
       };
 
       const pOut = priorities[outCategory] || 0;
@@ -304,7 +340,7 @@ export default function FixturePage() {
 
       setSubPenaltyAmount(penalty);
     }
-  }, [subNewPlayerId, subMatchupIndex, subSide, matchups, homePlayers, awayPlayers]);
+  }, [subNewPlayerId, subMatchupIndex, subSide, subSlotIdx, matchups, homePlayers, awayPlayers, homeSquadById, awaySquadById]);
 
   // Null matchups state
   const [nullMatchups, setNullMatchups] = useState<Set<number>>(new Set());
@@ -698,6 +734,66 @@ export default function FixturePage() {
     const encodedText = encodeURIComponent(text);
     const whatsappUrl = `https://wa.me/?text=${encodedText}`;
     window.open(whatsappUrl, '_blank');
+  };
+
+  const renderMatchAdjustmentsBanner = (
+    matchup: Matchup,
+    overrides?: { homeGoals?: number | null; awayGoals?: number | null; homeExtra?: number; awayExtra?: number }
+  ) => {
+    const eff = getEffectiveMatchScores({
+      home_goals: overrides?.homeGoals !== undefined ? overrides.homeGoals : matchup.home_goals,
+      away_goals: overrides?.awayGoals !== undefined ? overrides.awayGoals : matchup.away_goals,
+      home_extra_goals: overrides?.homeExtra !== undefined ? overrides.homeExtra : matchup.home_extra_goals,
+      away_extra_goals: overrides?.awayExtra !== undefined ? overrides.awayExtra : matchup.away_extra_goals,
+      home_sub_penalty: matchup.home_sub_penalty,
+      away_sub_penalty: matchup.away_sub_penalty,
+    });
+    const showSubs = Boolean(matchup.home_substituted || matchup.away_substituted || (matchup.home_sub_penalty || 0) > 0 || (matchup.away_sub_penalty || 0) > 0);
+    const showExtras = eff.homeExtra > 0 || eff.awayExtra > 0;
+    if (!showSubs && !showExtras) return null;
+
+    const hasScore = (overrides?.homeGoals !== undefined ? overrides.homeGoals : matchup.home_goals) !== null
+      && (overrides?.awayGoals !== undefined ? overrides.awayGoals : matchup.away_goals) !== null;
+
+    return (
+      <div className="mb-3 p-3 bg-orange-50/40 border border-orange-200 rounded-xl font-mono">
+        <div className="flex items-start gap-2">
+          <AlertTriangle className="w-4 h-4 text-orange-600 flex-shrink-0 mt-0.5" />
+          <div className="flex-1 text-xs space-y-1">
+            <p className="font-semibold text-orange-900">Match Score Adjustments (Match W/D/L Only — Excluded from Player Stats)</p>
+            {(matchup.home_substituted || (matchup.home_sub_penalty || 0) > 0) && (
+              <p className="text-orange-700">
+                <RotateCcw className="w-3 h-3 inline text-orange-500 mr-1" />
+                Home Sub{matchup.home_original_player_name ? `: ${matchup.home_original_player_name} -> ${matchup.home_player_name}` : ''}
+                <span className="font-bold ml-1">(+{matchup.home_sub_penalty || 0} goals to {fixture?.away_team_name})</span>
+              </p>
+            )}
+            {(matchup.away_substituted || (matchup.away_sub_penalty || 0) > 0) && (
+              <p className="text-orange-700">
+                <RotateCcw className="w-3 h-3 inline text-orange-500 mr-1" />
+                Away Sub{matchup.away_original_player_name ? `: ${matchup.away_original_player_name} -> ${matchup.away_player_name}` : ''}
+                <span className="font-bold ml-1">(+{matchup.away_sub_penalty || 0} goals to {fixture?.home_team_name})</span>
+              </p>
+            )}
+            {eff.homeExtra > 0 && (
+              <p className="text-amber-800">
+                +{eff.homeExtra} Extra/Fine Goal{eff.homeExtra === 1 ? '' : 's'} to <span className="font-bold">{fixture?.home_team_name}</span>
+              </p>
+            )}
+            {eff.awayExtra > 0 && (
+              <p className="text-amber-800">
+                +{eff.awayExtra} Extra/Fine Goal{eff.awayExtra === 1 ? '' : 's'} to <span className="font-bold">{fixture?.away_team_name}</span>
+              </p>
+            )}
+            {hasScore && eff.hasAdjustment && (
+              <p className="text-[11px] font-extrabold text-slate-800 pt-0.5">
+                Effective Match Score: {eff.effectiveHome} - {eff.effectiveAway}
+              </p>
+            )}
+          </div>
+        </div>
+      </div>
+    );
   };
 
   const handleCopyShareText = () => {
@@ -1192,12 +1288,9 @@ export default function FixturePage() {
             const mData = await matchupsRes.json();
             if (mData.matchups && mData.matchups.length > 0) {
               setMatchups(mData.matchups);
-              const resultsInit: { [key: number]: { home_goals: number, away_goals: number } } = {};
-              mData.matchups.forEach((m: Matchup) => {
-                resultsInit[m.position] = {
-                  home_goals: m.home_goals ?? 0,
-                  away_goals: m.away_goals ?? 0
-                };
+              const resultsInit: { [key: number]: MatchResultEntry } = {};
+              mData.matchups.forEach((m: Matchup, idx: number) => {
+                resultsInit[idx] = buildInitialMatchResultEntry(m);
               });
               setMatchResults(resultsInit);
             }
@@ -1267,6 +1360,8 @@ export default function FixturePage() {
     // Don't poll when in edit mode or result mode to avoid overwriting user changes
     if (isEditMode || isResultMode) return;
 
+    let cancelled = false;
+
     const pollStatus = async () => {
       try {
         const [homeLineupResponse, awayLineupResponse, matchupsResponse] = await Promise.all([
@@ -1274,6 +1369,7 @@ export default function FixturePage() {
           fetchWithTokenRefresh(`/api/lineups?fixture_id=${fixtureId}&team_id=${fixture.away_team_id}`, { cache: 'no-store' }),
           fetchWithTokenRefresh(`/api/fixtures/${fixtureId}/matchups`, { cache: 'no-store' })
         ]);
+        if (cancelled) return;
 
         const isTTPoll = Boolean(
           (fixture as any)?.tournament_type === 'triple_threat' ||
@@ -1285,6 +1381,7 @@ export default function FixturePage() {
 
         if (homeLineupResponse.ok) {
           const homeLineupData = await homeLineupResponse.json();
+          if (cancelled) return;
           const hValid = isRealSubmittedLineup(homeLineupData, isTTPoll);
           const nextHomeTT =
             hValid && !homeLineupData.lineups?.hidden_until_round_start
@@ -1298,6 +1395,7 @@ export default function FixturePage() {
 
         if (awayLineupResponse.ok) {
           const awayLineupData = await awayLineupResponse.json();
+          if (cancelled) return;
           const aValid = isRealSubmittedLineup(awayLineupData, isTTPoll);
           const nextAwayTT =
             aValid && !awayLineupData.lineups?.hidden_until_round_start
@@ -1312,6 +1410,7 @@ export default function FixturePage() {
         // Poll matchups - auto-update when created
         if (matchupsResponse.ok) {
           const matchupsData = await matchupsResponse.json();
+          if (cancelled) return;
           if (matchupsData.matchups && matchupsData.matchups.length > 0) {
             // Only update if matchups changed (avoid unnecessary re-renders)
             if (JSON.stringify(matchupsData.matchups) !== JSON.stringify(matchups)) {
@@ -1319,12 +1418,9 @@ export default function FixturePage() {
               setMatchups(matchupsData.matchups);
 
               // Initialize results if needed
-              const resultsInit: { [key: number]: { home_goals: number, away_goals: number } } = {};
-              matchupsData.matchups.forEach((m: Matchup) => {
-                resultsInit[m.position] = {
-                  home_goals: m.home_goals ?? 0,
-                  away_goals: m.away_goals ?? 0
-                };
+              const resultsInit: { [key: number]: MatchResultEntry } = {};
+              matchupsData.matchups.forEach((m: Matchup, idx: number) => {
+                resultsInit[idx] = buildInitialMatchResultEntry(m);
               });
               setMatchResults(resultsInit);
             }
@@ -1340,7 +1436,10 @@ export default function FixturePage() {
     // Also poll immediately
     pollStatus();
 
-    return () => clearInterval(interval);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
   }, [fixtureId, fixture, matchups, isEditMode, isResultMode]);
 
   const handleCreateMatchups = async () => {
@@ -1565,12 +1664,23 @@ export default function FixturePage() {
 
     const matchup = matchups[subMatchupIndex];
     const isHome = subSide === 'home';
-    const currentPlayerId = isHome ? matchup.home_player_id : matchup.away_player_id;
-    const currentPlayerName = isHome ? matchup.home_player_name : matchup.away_player_name;
+    const rawIds = isHome ? matchup.home_player_ids : matchup.away_player_ids;
+    const rawNames = isHome ? matchup.home_player_names : matchup.away_player_names;
+    const sideIds = Array.isArray(rawIds) && rawIds.length > 0
+      ? [...rawIds]
+      : (isHome ? (matchup.home_player_id ? [matchup.home_player_id] : []) : (matchup.away_player_id ? [matchup.away_player_id] : []));
+    const sideNames = Array.isArray(rawNames) && rawNames.length > 0
+      ? [...rawNames]
+      : (isHome ? (matchup.home_player_name ? [matchup.home_player_name] : []) : (matchup.away_player_name ? [matchup.away_player_name] : []));
 
-    // Get new player details
+    const targetSlot = Math.min(Math.max(0, subSlotIdx), Math.max(0, sideIds.length - 1));
+    const currentPlayerId = sideIds[targetSlot] || (isHome ? matchup.home_player_id : matchup.away_player_id);
+    const currentPlayerName = sideNames[targetSlot] || (isHome ? matchup.home_player_name : matchup.away_player_name);
+
+    // Get new player details from full team squad or starting lineup
     const playersList = isHome ? homePlayers : awayPlayers;
-    const newPlayer = playersList.find(p => p.player_id === subNewPlayerId);
+    const squadMap = isHome ? homeSquadById : awaySquadById;
+    const newPlayer = squadMap.get(subNewPlayerId) || playersList.find(p => p.player_id === subNewPlayerId);
     if (!newPlayer) {
       showAlert({
         type: 'error',
@@ -1579,44 +1689,41 @@ export default function FixturePage() {
       });
       return;
     }
-
-    // Get category as number (1=legend/best, 2=classic/mid, 3=default)
-    const getCategoryValue = (player: any): number => {
-      // Check category_id first (primary field)
-      if (player.category_id?.toUpperCase() === 'LEGEND') return 1;
-      if (player.category_id?.toUpperCase() === 'CLASSIC') return 2;
-
-      // Fallback to category field
-      if (typeof player.category === 'number') return player.category;
-      if (player.category?.toUpperCase() === 'LEGEND') return 1;
-      if (player.category?.toUpperCase() === 'CLASSIC') return 2;
-
-      // Check category_name as last resort
-      if (player.category_name?.toLowerCase().includes('legend')) return 1;
-      if (player.category_name?.toLowerCase().includes('classic')) return 2;
-
-      return 3; // default
-    };
+    const newPlayerName = newPlayer.player_name || newPlayer.name || subNewPlayerId;
 
     // Use the penalty amount entered by the team (stored in subPenaltyAmount state)
-    const totalPenalty = subPenaltyAmount;
+    const totalPenalty = Math.max(0, Number(subPenaltyAmount) || 0);
 
     // No separate confirm modal - button in main modal handles confirmation
     setIsSaving(true);
     try {
       const newMatchups = [...matchups];
+      const nextIds = sideIds.length > 0 ? [...sideIds] : [subNewPlayerId];
+      const nextNames = sideNames.length > 0 ? [...sideNames] : [newPlayerName];
+      nextIds[targetSlot] = subNewPlayerId;
+      nextNames[targetSlot] = newPlayerName;
+      const joinedNames = nextNames.join(' & ');
+
       if (isHome) {
         newMatchups[subMatchupIndex].home_original_player_id = currentPlayerId;
         newMatchups[subMatchupIndex].home_original_player_name = currentPlayerName;
-        newMatchups[subMatchupIndex].home_player_id = subNewPlayerId;
-        newMatchups[subMatchupIndex].home_player_name = newPlayer.player_name;
+        newMatchups[subMatchupIndex].home_player_id = nextIds[0];
+        newMatchups[subMatchupIndex].home_player_name = joinedNames;
+        if (Array.isArray(matchup.home_player_ids) || nextIds.length > 1) {
+          newMatchups[subMatchupIndex].home_player_ids = nextIds;
+          newMatchups[subMatchupIndex].home_player_names = nextNames;
+        }
         newMatchups[subMatchupIndex].home_substituted = true;
         newMatchups[subMatchupIndex].home_sub_penalty = totalPenalty;
       } else {
         newMatchups[subMatchupIndex].away_original_player_id = currentPlayerId;
         newMatchups[subMatchupIndex].away_original_player_name = currentPlayerName;
-        newMatchups[subMatchupIndex].away_player_id = subNewPlayerId;
-        newMatchups[subMatchupIndex].away_player_name = newPlayer.player_name;
+        newMatchups[subMatchupIndex].away_player_id = nextIds[0];
+        newMatchups[subMatchupIndex].away_player_name = joinedNames;
+        if (Array.isArray(matchup.away_player_ids) || nextIds.length > 1) {
+          newMatchups[subMatchupIndex].away_player_ids = nextIds;
+          newMatchups[subMatchupIndex].away_player_names = nextNames;
+        }
         newMatchups[subMatchupIndex].away_substituted = true;
         newMatchups[subMatchupIndex].away_sub_penalty = totalPenalty;
       }
@@ -1627,25 +1734,29 @@ export default function FixturePage() {
         body: JSON.stringify({ matchups: newMatchups }),
       });
 
-      if (!response.ok) throw new Error('Failed to substitute');
+      if (!response.ok) {
+        const errBody = await parseResponseJsonSafe(response);
+        throw new Error(errBody.error || 'Failed to substitute');
+      }
 
       setMatchups(newMatchups);
       setIsSubModalOpen(false);
       setSubMatchupIndex(null);
       setSubSide(null);
+      setSubSlotIdx(0);
       setSubNewPlayerId('');
 
       showAlert({
         type: 'success',
         title: 'Substitution Complete',
-        message: `${newPlayer.player_name} substituted in successfully!\n+${totalPenalty} penalty goals awarded to opponent.`
+        message: `${newPlayerName} substituted in successfully!\n+${totalPenalty} penalty goals awarded to opponent.`
       });
     } catch (error: any) {
       console.error('Error substituting:', error);
       showAlert({
         type: 'error',
         title: 'Substitution Failed',
-        message: 'Failed to substitute player'
+        message: error?.message || 'Failed to substitute player'
       });
     } finally {
       setIsSaving(false);
@@ -2890,7 +3001,7 @@ export default function FixturePage() {
                           initialResults[idx] = buildInitialMatchResultEntry(m);
                         });
                         setMatchResults(initialResults);
-                        setMotmPlayerId(fixture?.motm_player_id || null);
+                        setMotmPlayerId(fixture?.motm_player_id?.trim() || null);
                         setIsEditMode(false);
                         setIsResultMode(true);
                       }
@@ -2950,7 +3061,11 @@ export default function FixturePage() {
                     const homeSubPenalties = matchups.reduce((sum, m) => sum + (m.home_sub_penalty ?? 0), 0);
                     const awaySubPenalties = matchups.reduce((sum, m) => sum + (m.away_sub_penalty ?? 0), 0);
 
-                    const isTT = (fixture as any)?.tournament_type === 'triple_threat' || (fixture as any)?.matchday_format === 'triple_threat';
+                    const isTT = Boolean(
+                      (fixture as any)?.tournament_type === 'triple_threat' ||
+                      (fixture as any)?.matchday_format === 'triple_threat' ||
+                      matchups.some(m => !!(m as any).match_mode)
+                    );
 
                     // Calculate scores based on tournament system
                     let homeTotalScore, awayTotalScore;
@@ -2962,6 +3077,10 @@ export default function FixturePage() {
                           mode: resolveTripleThreatMode(m as any),
                           home_goals: m.home_goals,
                           away_goals: m.away_goals,
+                          home_extra_goals: m.home_extra_goals,
+                          away_extra_goals: m.away_extra_goals,
+                          home_sub_penalty: m.home_sub_penalty,
+                          away_sub_penalty: m.away_sub_penalty,
                         }))
                       );
                       homeTotalScore = (fixture as any)?.home_points_earned ?? ttRes.home_total_points;
@@ -3105,12 +3224,14 @@ export default function FixturePage() {
 
                   {/* Man of the Match Display */}
                   {fixture.motm_player_name && (() => {
-                    const motmId = fixture.motm_player_id;
-                    const motmMatch = matchups.find(m => m.home_player_id === motmId || m.away_player_id === motmId);
-                    const isHomeMotm = motmMatch?.home_player_id === motmId;
+                    const { isHome: isHomeMotm, matchedId } = findMotmDisplayInfo(
+                      matchups,
+                      fixture.motm_player_id,
+                      fixture.motm_player_name
+                    );
                     const squadMap = isHomeMotm ? homeSquadById : awaySquadById;
                     const squadByName = isHomeMotm ? homeSquadByName : awaySquadByName;
-                    const playerMatch = squadMap.get(motmId || '') || squadByName.get(fixture.motm_player_name?.toLowerCase() || '');
+                    const playerMatch = squadMap.get(matchedId || '') || squadByName.get(fixture.motm_player_name?.toLowerCase() || '');
                     const category = playerMatch?.category;
 
                     return (
@@ -3147,9 +3268,10 @@ export default function FixturePage() {
                   <div className="space-y-3">
                     {matchups.map((matchup, idx) => {
                       const hasResult = matchup.home_goals !== null && matchup.away_goals !== null;
-                      const homeWon = hasResult && matchup.home_goals! > matchup.away_goals!;
-                      const awayWon = hasResult && matchup.away_goals! > matchup.home_goals!;
-                      const isDraw = hasResult && matchup.home_goals === matchup.away_goals;
+                      const effMatch = getEffectiveMatchScores(matchup);
+                      const homeWon = hasResult && effMatch.effectiveHome > effMatch.effectiveAway;
+                      const awayWon = hasResult && effMatch.effectiveAway > effMatch.effectiveHome;
+                      const isDraw = hasResult && effMatch.effectiveHome === effMatch.effectiveAway;
                       const motmId = fixture.motm_player_id;
                       const homePlayerIds = (matchup as any).home_player_ids || (matchup.home_player_id ? [matchup.home_player_id] : []);
                       const awayPlayerIds = (matchup as any).away_player_ids || (matchup.away_player_id ? [matchup.away_player_id] : []);
@@ -3205,31 +3327,7 @@ export default function FixturePage() {
                             )}
                           </div>
 
-                          {/* Substitution Warnings */}
-                          {(matchup.home_substituted || matchup.away_substituted) && (
-                            <div className="mb-3 p-3 bg-orange-50/20 border border-orange-200 rounded-xl font-mono">
-                              <div className="flex items-start gap-2">
-                                <svg className="w-5 h-5 text-orange-600 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-                                </svg>
-                                <div className="flex-1 text-xs">
-                                  <p className="font-semibold text-orange-900 mb-1"><AlertTriangle className="w-3 h-3 inline text-orange-500 mr-1" /> Substitution Penalties Applied</p>
-                                  {matchup.home_substituted && (
-                                    <p className="text-orange-700 mb-0.5">
-                                      <RotateCcw className="w-3 h-3 inline text-orange-500 mr-1" /> Home: {matchup.home_original_player_name} {"->"} {matchup.home_player_name}
-                                      <span className="font-bold ml-1">(+{matchup.home_sub_penalty || 0} goals to {fixture.away_team_name})</span>
-                                    </p>
-                                  )}
-                                  {matchup.away_substituted && (
-                                    <p className="text-orange-700">
-                                      🔁 Away: {matchup.away_original_player_name} {"->"} {matchup.away_player_name}
-                                      <span className="font-bold ml-1">(+{matchup.away_sub_penalty || 0} goals to {fixture.home_team_name})</span>
-                                    </p>
-                                  )}
-                                </div>
-                              </div>
-                            </div>
-                          )}
+                          {renderMatchAdjustmentsBanner(matchup)}
 
                           {/* Main Matchup Display */}
                           <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr] gap-3 sm:gap-4 items-center">
@@ -3308,8 +3406,9 @@ export default function FixturePage() {
                   </div>
 
                   {/* Enter/Edit Results Button - Only visible during result_entry phase */}
-                  {phase === 'result_entry' && (
+                  {phase === 'result_entry' && (isHomeTeam || isAdmin) && (
                     <button
+                      type="button"
                       onClick={() => {
                         // Initialize results from existing data
                         const initialResults: { [key: number]: MatchResultEntry } = {};
@@ -3317,7 +3416,7 @@ export default function FixturePage() {
                           initialResults[idx] = buildInitialMatchResultEntry(m);
                         });
                         setMatchResults(initialResults);
-                        setMotmPlayerId(fixture.motm_player_id || null);
+                        setMotmPlayerId(fixture.motm_player_id?.trim() || null);
                         setIsResultMode(true);
                       }}
                       className="w-full inline-flex items-center justify-center px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-white font-mono font-bold text-xs uppercase tracking-wider rounded-xl shadow-sm transition-all"
@@ -3398,6 +3497,10 @@ export default function FixturePage() {
                           mode: resolveTripleThreatMode(m as any),
                           home_goals: matchResults[idx]?.home_goals,
                           away_goals: matchResults[idx]?.away_goals,
+                          home_extra_goals: matchResults[idx]?.home_extra_goals ?? m.home_extra_goals ?? 0,
+                          away_extra_goals: matchResults[idx]?.away_extra_goals ?? m.away_extra_goals ?? 0,
+                          home_sub_penalty: m.home_sub_penalty ?? 0,
+                          away_sub_penalty: m.away_sub_penalty ?? 0,
                         }))
                       );
                       homeTTWins = ttLiveResult.home_matches_won;
@@ -3407,29 +3510,28 @@ export default function FixturePage() {
                       awayTotalScore = ttLiveResult.away_total_points;
                     } else if (tournamentSystem === 'wins') {
                       // Win-based scoring: 3 points for win, 1 for draw, 0 for loss
-                      // Substitution penalties are added to MATCHUP score to determine winner
+                      // Extra goals and substitution penalties are added to MATCHUP score to determine winner
                       let homePoints = 0;
                       let awayPoints = 0;
                       
-                      // Use matchResults state for live updates
-                      Object.entries(matchResults).forEach(([positionStr, result]: [string, any]) => {
-                        const position = parseInt(positionStr);
-                        const matchup = matchups[position];
-                        
+                      matchups.forEach((matchup, idx) => {
+                        const result = matchResults[idx];
                         if (matchup && result) {
-                          // Add substitution penalties to matchup scores
-                          // home_sub_penalty = penalty awarded TO away (when home subs)
-                          // away_sub_penalty = penalty awarded TO home (when away subs)
-                          const homeMatchupScore = (result?.home_goals ?? 0) + (matchup.away_sub_penalty ?? 0);
-                          const awayMatchupScore = (result?.away_goals ?? 0) + (matchup.home_sub_penalty ?? 0);
-                          
-                          if (homeMatchupScore > awayMatchupScore) {
-                            homePoints += 3; // Home wins this matchup
-                          } else if (awayMatchupScore > homeMatchupScore) {
-                            awayPoints += 3; // Away wins this matchup
-                          } else if (homeMatchupScore === awayMatchupScore && homeMatchupScore > 0) {
-                            homePoints += 1; // Draw (only if both scored)
-                            awayPoints += 1; // Draw
+                          const eff = getEffectiveMatchScores({
+                            home_goals: result?.home_goals ?? 0,
+                            away_goals: result?.away_goals ?? 0,
+                            home_extra_goals: result?.home_extra_goals ?? matchup.home_extra_goals ?? 0,
+                            away_extra_goals: result?.away_extra_goals ?? matchup.away_extra_goals ?? 0,
+                            home_sub_penalty: matchup.home_sub_penalty ?? 0,
+                            away_sub_penalty: matchup.away_sub_penalty ?? 0,
+                          });
+                          if (eff.effectiveHome > eff.effectiveAway) {
+                            homePoints += 3;
+                          } else if (eff.effectiveAway > eff.effectiveHome) {
+                            awayPoints += 3;
+                          } else if (eff.effectiveHome > 0) {
+                            homePoints += 1;
+                            awayPoints += 1;
                           }
                         }
                       });
@@ -3438,9 +3540,11 @@ export default function FixturePage() {
                       homeTotalScore = homePoints + homePenaltyGoals;
                       awayTotalScore = awayPoints + awayPenaltyGoals;
                     } else {
-                      // Goal-based scoring: sum of all goals
-                      homeTotalScore = homePlayerGoals + awaySubPenalties + homePenaltyGoals;
-                      awayTotalScore = awayPlayerGoals + homeSubPenalties + awayPenaltyGoals;
+                      // Goal-based scoring: sum of all goals + extra goals + opponent sub penalties + fine penalties
+                      const homeExtraGoalsSum = Object.values(matchResults).reduce((sum: number, m: any) => sum + (Number(m?.home_extra_goals) || 0), 0);
+                      const awayExtraGoalsSum = Object.values(matchResults).reduce((sum: number, m: any) => sum + (Number(m?.away_extra_goals) || 0), 0);
+                      homeTotalScore = homePlayerGoals + homeExtraGoalsSum + awaySubPenalties + homePenaltyGoals;
+                      awayTotalScore = awayPlayerGoals + awayExtraGoalsSum + homeSubPenalties + awayPenaltyGoals;
                     }
                     
                     const winner = homeTotalScore > awayTotalScore ? 'home' : awayTotalScore > homeTotalScore ? 'away' : 'draw';
@@ -3632,30 +3736,34 @@ export default function FixturePage() {
                               </span>
                             )}
                           </div>
-                          {!swapMode && !isTT && (
+                          {!swapMode && (
                             <div className="flex gap-2 items-center">
-                              {/* NULL Matchup Checkbox */}
-                              <label
-                                className="flex items-center gap-2 px-3 py-1.5 bg-gray-100 hover:bg-gray-200 rounded-lg cursor-pointer transition-colors group"
-                                title="Mark as NULL: Won't count in player stats but will count for salary & team stats"
-                              >
-                                <input
-                                  type="checkbox"
-                                  checked={nullMatchups.has(matchup.position)}
-                                  onChange={() => handleToggleNullMatchup(matchup.position)}
-                                  disabled={isMarkingNull}
-                                  className="w-4 h-4 text-red-600 border-gray-300 rounded focus:ring-red-500 cursor-pointer"
-                                />
-                                <span className="text-xs font-semibold text-gray-700 group-hover:text-gray-900">
-                                  NULL
-                                </span>
-                              </label>
+                              {/* NULL Matchup Checkbox (Standard tournaments only) */}
+                              {!isTT && (
+                                <label
+                                  className="flex items-center gap-2 px-3 py-1.5 bg-gray-100 hover:bg-gray-200 rounded-lg cursor-pointer transition-colors group"
+                                  title="Mark as NULL: Won't count in player stats but will count for salary & team stats"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={nullMatchups.has(matchup.position)}
+                                    onChange={() => handleToggleNullMatchup(matchup.position)}
+                                    disabled={isMarkingNull}
+                                    className="w-4 h-4 text-red-600 border-gray-300 rounded focus:ring-red-500 cursor-pointer"
+                                  />
+                                  <span className="text-xs font-semibold text-gray-700 group-hover:text-gray-900">
+                                    NULL
+                                  </span>
+                                </label>
+                              )}
 
                               {/* Substitute Home Button */}
                               <button
+                                type="button"
                                 onClick={() => {
                                   setSubMatchupIndex(idx);
                                   setSubSide('home');
+                                  setSubSlotIdx(0);
                                   setSubNewPlayerId('');
                                   setSubPenaltyAmount(2); // Reset to default
                                   setIsSubModalOpen(true);
@@ -3672,9 +3780,11 @@ export default function FixturePage() {
                               </button>
                               {/* Substitute Away Button */}
                               <button
+                                type="button"
                                 onClick={() => {
                                   setSubMatchupIndex(idx);
                                   setSubSide('away');
+                                  setSubSlotIdx(0);
                                   setSubNewPlayerId('');
                                   setSubPenaltyAmount(2); // Reset to default
                                   setIsSubModalOpen(true);
@@ -3693,21 +3803,12 @@ export default function FixturePage() {
                           )}
                         </div>
 
-                        {/* Show substitution indicator */}
-                        {(matchup.home_substituted || matchup.away_substituted) && (
-                          <div className="mb-3 p-2 bg-yellow-50 border border-yellow-200 rounded-lg text-xs">
-                            {matchup.home_substituted && (
-                              <div className="text-yellow-800">
-                                🔁 Home: {matchup.home_original_player_name} {"->"} {matchup.home_player_name} (+{matchup.home_sub_penalty} to away)
-                              </div>
-                            )}
-                            {matchup.away_substituted && (
-                              <div className="text-yellow-800">
-                                🔁 Away: {matchup.away_original_player_name} {"->"} {matchup.away_player_name} (+{matchup.away_sub_penalty} to home)
-                              </div>
-                            )}
-                          </div>
-                        )}
+                        {renderMatchAdjustmentsBanner(matchup, {
+                          homeGoals: matchResults[idx]?.home_goals ?? 0,
+                          awayGoals: matchResults[idx]?.away_goals ?? 0,
+                          homeExtra: matchResults[idx]?.home_extra_goals ?? 0,
+                          awayExtra: matchResults[idx]?.away_extra_goals ?? 0,
+                        })}
 
                         {(() => {
                           const isCoopMatch =
@@ -3943,6 +4044,7 @@ export default function FixturePage() {
                                   setMatchResults(prev => ({
                                     ...prev,
                                     [idx]: {
+                                      ...(prev[idx] || { home_goals: 0, away_goals: 0 }),
                                       home_goals: isNaN(val) ? 0 : val,
                                       away_goals: prev[idx]?.away_goals ?? 0
                                     }
@@ -3965,6 +4067,7 @@ export default function FixturePage() {
                                   setMatchResults(prev => ({
                                     ...prev,
                                     [idx]: {
+                                      ...(prev[idx] || { home_goals: 0, away_goals: 0 }),
                                       home_goals: prev[idx]?.home_goals ?? 0,
                                       away_goals: isNaN(val) ? 0 : val
                                     }
@@ -4022,6 +4125,7 @@ export default function FixturePage() {
                                 setMatchResults(prev => ({
                                   ...prev,
                                   [idx]: {
+                                    ...(prev[idx] || { home_goals: 0, away_goals: 0 }),
                                     home_goals: isNaN(val) ? 0 : val,
                                     away_goals: prev[idx]?.away_goals ?? 0
                                   }
@@ -4050,6 +4154,7 @@ export default function FixturePage() {
                                 setMatchResults(prev => ({
                                   ...prev,
                                   [idx]: {
+                                    ...(prev[idx] || { home_goals: 0, away_goals: 0 }),
                                     home_goals: prev[idx]?.home_goals ?? 0,
                                     away_goals: isNaN(val) ? 0 : val
                                   }
@@ -4092,6 +4197,63 @@ export default function FixturePage() {
                         </div>
                         </>
                         )}
+
+                        {/* Per-Match Extra / Fine Goals (Counts for match W/D/L & points, NOT player stats) */}
+                        <div className="no-console-override mt-3 pt-2.5 border-t border-slate-200/70 bg-amber-50/50 rounded-xl px-3 py-2.5 font-mono">
+                          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                            <span className="text-[10px] font-black uppercase tracking-wider text-amber-900">
+                              Extra / Fine Goals (Match W/D/L Only • Not Player Stats)
+                            </span>
+                            {(() => {
+                              const eff = getEffectiveMatchScores({
+                                home_goals: matchResults[idx]?.home_goals ?? 0,
+                                away_goals: matchResults[idx]?.away_goals ?? 0,
+                                home_extra_goals: matchResults[idx]?.home_extra_goals ?? 0,
+                                away_extra_goals: matchResults[idx]?.away_extra_goals ?? 0,
+                                home_sub_penalty: matchup.home_sub_penalty,
+                                away_sub_penalty: matchup.away_sub_penalty,
+                              });
+                              return eff.hasAdjustment ? (
+                                <span className="text-[10px] font-black text-slate-800 bg-white border border-amber-200 px-2 py-0.5 rounded-md">
+                                  Effective Score: {eff.effectiveHome} - {eff.effectiveAway}
+                                </span>
+                              ) : null;
+                            })()}
+                          </div>
+                          <div className="grid grid-cols-2 gap-3">
+                            {(['home', 'away'] as const).map((side) => {
+                              const sideTeam = side === 'home' ? fixture.home_team_name : fixture.away_team_name;
+                              const field = side === 'home' ? 'home_extra_goals' : 'away_extra_goals';
+                              const extraVal = matchResults[idx]?.[field] ?? 0;
+                              return (
+                                <div key={`team-extra-${idx}-${side}`}>
+                                  <label className="block text-[10px] font-bold text-slate-600 uppercase truncate mb-1">
+                                    {sideTeam} Extra
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    max="99"
+                                    value={extraVal}
+                                    onChange={(e) => {
+                                      const raw = parseInt(e.target.value, 10);
+                                      const val = isNaN(raw) ? 0 : Math.max(0, raw);
+                                      setMatchResults(prev => ({
+                                        ...prev,
+                                        [idx]: {
+                                          ...(prev[idx] || { home_goals: 0, away_goals: 0 }),
+                                          [field]: val,
+                                        },
+                                      }));
+                                    }}
+                                    className="w-full h-9 text-center font-black text-sm text-amber-800 bg-white border border-amber-300 rounded-lg focus:border-amber-500 outline-none"
+                                    placeholder="0"
+                                  />
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -4328,163 +4490,81 @@ export default function FixturePage() {
 
                     {/* Visual Man of the Match Selector Cards */}
                     <div className="space-y-3 font-mono">
-                      {/* Home Team MOTM Options */}
-                      <div>
-                        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-2">
-                          {fixture.home_team_name} Players
-                        </span>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                          {(() => {
-                            const homeCandidates: { id: string; name: string; matchupIndex: number; playerIdx: number }[] = [];
-                            matchups.forEach((m, idx) => {
-                              const ids = (m as any).home_player_ids;
-                              const names = (m as any).home_player_names;
-                              if (ids && ids.length > 0) {
-                                ids.forEach((id: string, pIdx: number) => {
-                                  homeCandidates.push({ id, name: names?.[pIdx] || id, matchupIndex: idx, playerIdx: pIdx });
-                                });
-                              } else if (m.home_player_id) {
-                                homeCandidates.push({ id: m.home_player_id, name: m.home_player_name, matchupIndex: idx, playerIdx: 0 });
-                              }
-                            });
+                      {(['home', 'away'] as const).map((side) => {
+                        const teamName = side === 'home' ? fixture.home_team_name : fixture.away_team_name;
+                        const squadById = side === 'home' ? homeSquadById : awaySquadById;
+                        const squadByName = side === 'home' ? homeSquadByName : awaySquadByName;
+                        const candidates = buildMotmCandidates(matchups, side);
 
-                            return homeCandidates.map((cand, cIdx) => {
-                              const isSelected = motmPlayerId === cand.id;
-                              const mr = matchResults[cand.matchupIndex];
-                              const goals = Array.isArray(mr?.home_player_goals) && mr.home_player_goals[cand.playerIdx] !== undefined
-                                ? mr.home_player_goals[cand.playerIdx]
-                                : (mr?.home_goals ?? 0);
-                              const conceded = mr?.away_goals ?? 0;
-                              const homeMatch = homeSquadById.get(cand.id) || homeSquadByName.get(cand.name?.toLowerCase());
-                              const category = homeMatch?.category;
+                        return (
+                          <div key={`motm-group-${side}`}>
+                            <span className={`text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-2 ${side === 'away' ? 'mt-3' : ''}`}>
+                              {teamName} Players
+                            </span>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              {candidates.map((cand, cIdx) => {
+                                const isSelected = motmPlayerId?.trim() === cand.id;
+                                const mr = matchResults[cand.matchupIndex];
+                                const playerGoals = side === 'home' ? mr?.home_player_goals : mr?.away_player_goals;
+                                const fallbackGoals = side === 'home' ? (mr?.home_goals ?? 0) : (mr?.away_goals ?? 0);
+                                const goals = Array.isArray(playerGoals) && playerGoals[cand.playerIdx] !== undefined
+                                  ? playerGoals[cand.playerIdx]
+                                  : fallbackGoals;
+                                const conceded = side === 'home' ? (mr?.away_goals ?? 0) : (mr?.home_goals ?? 0);
+                                const playerMatch = squadById.get(cand.id) || squadByName.get(cand.name?.toLowerCase());
+                                const category = playerMatch?.category;
 
-                              return (
-                                <div
-                                  key={`motm-home-${cIdx}-${cand.id}`}
-                                  onClick={() => setMotmPlayerId(isSelected ? null : cand.id)}
-                                  className={`flex items-center justify-between p-2.5 rounded-xl border cursor-pointer transition-all ${
-                                    isSelected
-                                      ? 'bg-amber-50 border-amber-400 shadow-sm'
-                                      : 'bg-slate-50 border-slate-200 hover:border-slate-300'
-                                  }`}
-                                >
-                                  <div className="flex items-center gap-2.5 min-w-0">
-                                    <PlayerPhoto
-                                      photoUrl={homeMatch?.photo_url}
-                                      playerName={cand.name}
-                                      size={36}
-                                      shape="circle"
-                                      posXCircle={homeMatch?.photo_position_x_circle}
-                                      posYCircle={homeMatch?.photo_position_y_circle}
-                                      scaleCircle={homeMatch?.photo_scale_circle}
-                                      className="border border-slate-300 flex-shrink-0"
-                                    />
-                                    <div className="flex flex-col min-w-0">
-                                      <span className="font-extrabold text-xs text-slate-900 truncate">
-                                        {cand.name}
+                                return (
+                                  <button
+                                    type="button"
+                                    key={`motm-${side}-${cIdx}-${cand.id}`}
+                                    aria-pressed={isSelected}
+                                    onClick={() => setMotmPlayerId((prev) => (prev?.trim() === cand.id ? null : cand.id))}
+                                    className={`no-console-override w-full text-left flex items-center justify-between p-2.5 rounded-xl border cursor-pointer transition-all ${
+                                      isSelected
+                                        ? 'bg-amber-50 border-amber-400 shadow-sm ring-1 ring-amber-300'
+                                        : 'bg-slate-50 border-slate-200 hover:border-slate-300 hover:bg-slate-100/70'
+                                    }`}
+                                  >
+                                    <div className="flex items-center gap-2.5 min-w-0">
+                                      <PlayerPhoto
+                                        photoUrl={playerMatch?.photo_url}
+                                        playerName={cand.name}
+                                        size={36}
+                                        shape="circle"
+                                        posXCircle={playerMatch?.photo_position_x_circle}
+                                        posYCircle={playerMatch?.photo_position_y_circle}
+                                        scaleCircle={playerMatch?.photo_scale_circle}
+                                        className="border border-slate-300 flex-shrink-0"
+                                      />
+                                      <div className="flex flex-col min-w-0">
+                                        <span className="font-extrabold text-xs text-slate-900 truncate">
+                                          {cand.name}
+                                        </span>
+                                        {category && (
+                                          <span className={`inline-block text-[8px] uppercase tracking-wider px-1 py-0.2 rounded border self-start mt-0.5 ${getCategoryBadgeClass(category)}`}>
+                                            {category}
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                    <div className="flex items-center gap-2 flex-shrink-0">
+                                      <span className="text-[10px] font-bold text-slate-500 bg-white border border-slate-200 px-1.5 py-0.5 rounded">
+                                        {goals}G {conceded}C
                                       </span>
-                                      {category && (
-                                        <span className={`inline-block text-[8px] uppercase tracking-wider px-1 py-0.2 rounded border self-start mt-0.5 ${getCategoryBadgeClass(category)}`}>
-                                          {category}
+                                      {isSelected && (
+                                        <span className="text-amber-600 font-bold text-[10px] uppercase bg-amber-100 border border-amber-200 px-1.5 py-0.5 rounded">
+                                          ⭐ MOTM
                                         </span>
                                       )}
                                     </div>
-                                  </div>
-                                  <div className="flex items-center gap-2 flex-shrink-0">
-                                    <span className="text-[10px] font-bold text-slate-500 bg-white border border-slate-200 px-1.5 py-0.5 rounded">
-                                      {goals}G {conceded}C
-                                    </span>
-                                    {isSelected && (
-                                      <span className="text-amber-600 font-bold text-[10px] uppercase bg-amber-100 border border-amber-200 px-1.5 py-0.5 rounded">
-                                        ⭐ MOTM
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
-                              );
-                            });
-                          })()}
-                        </div>
-                      </div>
-
-                      {/* Away Team MOTM Options */}
-                      <div>
-                        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-2 mt-3">
-                          {fixture.away_team_name} Players
-                        </span>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                          {(() => {
-                            const awayCandidates: { id: string; name: string; matchupIndex: number; playerIdx: number }[] = [];
-                            matchups.forEach((m, idx) => {
-                              const ids = (m as any).away_player_ids;
-                              const names = (m as any).away_player_names;
-                              if (ids && ids.length > 0) {
-                                ids.forEach((id: string, pIdx: number) => {
-                                  awayCandidates.push({ id, name: names?.[pIdx] || id, matchupIndex: idx, playerIdx: pIdx });
-                                });
-                              } else if (m.away_player_id) {
-                                awayCandidates.push({ id: m.away_player_id, name: m.away_player_name, matchupIndex: idx, playerIdx: 0 });
-                              }
-                            });
-
-                            return awayCandidates.map((cand, cIdx) => {
-                              const isSelected = motmPlayerId === cand.id;
-                              const mr = matchResults[cand.matchupIndex];
-                              const goals = Array.isArray(mr?.away_player_goals) && mr.away_player_goals[cand.playerIdx] !== undefined
-                                ? mr.away_player_goals[cand.playerIdx]
-                                : (mr?.away_goals ?? 0);
-                              const conceded = mr?.home_goals ?? 0;
-                              const awayMatch = awaySquadById.get(cand.id) || awaySquadByName.get(cand.name?.toLowerCase());
-                              const category = awayMatch?.category;
-
-                              return (
-                                <div
-                                  key={`motm-away-${cIdx}-${cand.id}`}
-                                  onClick={() => setMotmPlayerId(isSelected ? null : cand.id)}
-                                  className={`flex items-center justify-between p-2.5 rounded-xl border cursor-pointer transition-all ${
-                                    isSelected
-                                      ? 'bg-amber-50 border-amber-400 shadow-sm'
-                                      : 'bg-slate-50 border-slate-200 hover:border-slate-300'
-                                  }`}
-                                >
-                                  <div className="flex items-center gap-2.5 min-w-0">
-                                    <PlayerPhoto
-                                      photoUrl={awayMatch?.photo_url}
-                                      playerName={cand.name}
-                                      size={36}
-                                      shape="circle"
-                                      posXCircle={awayMatch?.photo_position_x_circle}
-                                      posYCircle={awayMatch?.photo_position_y_circle}
-                                      scaleCircle={awayMatch?.photo_scale_circle}
-                                      className="border border-slate-300 flex-shrink-0"
-                                    />
-                                    <div className="flex flex-col min-w-0">
-                                      <span className="font-extrabold text-xs text-slate-900 truncate">
-                                        {cand.name}
-                                      </span>
-                                      {category && (
-                                        <span className={`inline-block text-[8px] uppercase tracking-wider px-1 py-0.2 rounded border self-start mt-0.5 ${getCategoryBadgeClass(category)}`}>
-                                          {category}
-                                        </span>
-                                      )}
-                                    </div>
-                                  </div>
-                                  <div className="flex items-center gap-2 flex-shrink-0">
-                                    <span className="text-[10px] font-bold text-slate-500 bg-white border border-slate-200 px-1.5 py-0.5 rounded">
-                                      {goals}G {conceded}C
-                                    </span>
-                                    {isSelected && (
-                                      <span className="text-amber-600 font-bold text-[10px] uppercase bg-amber-100 border border-amber-200 px-1.5 py-0.5 rounded">
-                                        ⭐ MOTM
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
-                              );
-                            });
-                          })()}
-                        </div>
-                      </div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
 
                     {motmPlayerId && (() => {
@@ -4601,9 +4681,11 @@ export default function FixturePage() {
                       Cancel
                     </button>
                     <button
+                      type="button"
                       onClick={async () => {
+                        const normalizedMotmId = motmPlayerId?.trim() || null;
                         // Validate MOTM is selected
-                        if (!motmPlayerId) {
+                        if (!normalizedMotmId) {
                           showAlert({
                             type: 'warning',
                             title: 'MOTM Required',
@@ -4612,9 +4694,23 @@ export default function FixturePage() {
                           return;
                         }
 
+                        const motmPlayerName = resolveMotmPlayerName(matchups, normalizedMotmId);
+                        if (!motmPlayerName) {
+                          showAlert({
+                            type: 'warning',
+                            title: 'Re-select MOTM',
+                            message: '⚠️ Selected Man of the Match player is not in the current matchups. Please select a player again.'
+                          });
+                          return;
+                        }
+
+                        const effectiveHomePenaltyGoals = isTT ? 0 : homePenaltyGoals;
+                        const effectiveAwayPenaltyGoals = isTT ? 0 : awayPenaltyGoals;
+                        const userRole = (user as any)?.role || 'team';
+
                         setIsSaving(true);
                         try {
-                          // Save matchup results (including Co-op per-player goals when present)
+                          // Save matchup results, MOTM, and penalty goals atomically (including Co-op per-player goals & per-match extra goals when present)
                           const results = matchups.map((m, idx) => ({
                             position: m.position,
                             ...(isTT && (m as any).match_mode ? { match_mode: (m as any).match_mode } : {}),
@@ -4622,6 +4718,8 @@ export default function FixturePage() {
                             ...(matchResults[idx]?.away_player_goals ? { away_player_goals: matchResults[idx].away_player_goals } : {}),
                             home_goals: matchResults[idx]?.home_goals ?? 0,
                             away_goals: matchResults[idx]?.away_goals ?? 0,
+                            home_extra_goals: Math.max(0, Number(matchResults[idx]?.home_extra_goals ?? 0) || 0),
+                            away_extra_goals: Math.max(0, Number(matchResults[idx]?.away_extra_goals ?? 0) || 0),
                           }));
 
                           const response = await fetchWithTokenRefresh(`/api/fixtures/${fixtureId}/matchups`, {
@@ -4630,83 +4728,69 @@ export default function FixturePage() {
                             body: JSON.stringify({
                               results,
                               entered_by: user!.uid,
+                              is_admin: isAdmin,
+                              user_role: userRole,
+                              motm_player_id: normalizedMotmId,
+                              motm_player_name: motmPlayerName,
+                              home_penalty_goals: effectiveHomePenaltyGoals,
+                              away_penalty_goals: effectiveAwayPenaltyGoals,
                             }),
                           });
 
+                          const resultData = await parseResponseJsonSafe(response);
                           if (!response.ok) {
-                            const errorData = await response.json();
                             if (response.status === 403) {
-                              // Deadline passed
                               showAlert({
                                 type: 'error',
                                 title: 'Deadline Passed',
-                                message: `❌ ${errorData.error}. Results can no longer be submitted.`
+                                message: `❌ ${resultData.error || 'Deadline has passed'}. Results can no longer be submitted.`
                               });
-                              setIsSaving(false);
                               setIsResultMode(false);
                               return;
                             }
-                            throw new Error(errorData.error || 'Failed to save results');
+                            throw new Error(resultData.error || 'Failed to save results');
                           }
 
-                          const resultData = await response.json();
                           console.log('Result submission response:', resultData);
 
-                          // Save MOTM and penalty goals at fixture level
-                          let motmPlayerName: string | null = null;
-                          if (motmPlayerId) {
-                            for (const m of matchups) {
-                              const hIds: string[] = (m as any).home_player_ids || (m.home_player_id ? [m.home_player_id] : []);
-                              const hNames: string[] = (m as any).home_player_names || (m.home_player_name ? [m.home_player_name] : []);
-                              const hIdx = hIds.indexOf(motmPlayerId);
-                              if (hIdx !== -1) {
-                                motmPlayerName = hNames[hIdx] || m.home_player_name || null;
-                                break;
-                              }
-                              const aIds: string[] = (m as any).away_player_ids || (m.away_player_id ? [m.away_player_id] : []);
-                              const aNames: string[] = (m as any).away_player_names || (m.away_player_name ? [m.away_player_name] : []);
-                              const aIdx = aIds.indexOf(motmPlayerId);
-                              if (aIdx !== -1) {
-                                motmPlayerName = aNames[aIdx] || m.away_player_name || null;
-                                break;
-                              }
-                            }
-                          }
-
-                          console.log('Saving MOTM and penalty goals:', { motmPlayerId, motmPlayerName, homePenaltyGoals, awayPenaltyGoals });
-
-                          const motmResponse = await fetchWithTokenRefresh(`/api/fixtures/${fixtureId}`, {
-                            method: 'PATCH',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({
-                              motm_player_id: motmPlayerId,
-                              motm_player_name: motmPlayerName,
-                              home_penalty_goals: isTT ? 0 : homePenaltyGoals,
-                              away_penalty_goals: isTT ? 0 : awayPenaltyGoals,
-                            }),
-                          });
-
-                          if (!motmResponse.ok) {
-                            const errorData = await motmResponse.json();
-                            if (motmResponse.status === 403) {
-                              // Deadline passed for MOTM as well
-                              console.error('MOTM deadline passed:', errorData);
-                              showAlert({
-                                type: 'error',
-                                title: 'Deadline Passed',
-                                message: `❌ ${errorData.error}. MOTM can no longer be saved.`
-                              });
-                              setIsSaving(false);
-                              setIsResultMode(false);
-                              return;
-                            }
-                            console.error('Failed to save MOTM:', errorData);
-                            showAlert({
-                              type: 'warning',
-                              title: 'MOTM Warning',
-                              message: `Warning: MOTM not saved - ${errorData.error || 'Unknown error'}`
+                          // Fallback MOTM/penalty sync only when the matchups endpoint did not confirm atomic persistence
+                          if (!resultData.motm_saved) {
+                            console.log('Saving MOTM and penalty goals via fixture fallback:', {
+                              motmPlayerId: normalizedMotmId,
+                              motmPlayerName,
+                              homePenaltyGoals: effectiveHomePenaltyGoals,
+                              awayPenaltyGoals: effectiveAwayPenaltyGoals,
                             });
-                          } else {
+
+                            const motmResponse = await fetchWithTokenRefresh(`/api/fixtures/${fixtureId}`, {
+                              method: 'PATCH',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({
+                                entered_by: user!.uid,
+                                is_admin: isAdmin,
+                                user_role: userRole,
+                                motm_player_id: normalizedMotmId,
+                                motm_player_name: motmPlayerName,
+                                home_penalty_goals: effectiveHomePenaltyGoals,
+                                away_penalty_goals: effectiveAwayPenaltyGoals,
+                              }),
+                            });
+
+                            const motmData = await parseResponseJsonSafe(motmResponse);
+                            if (!motmResponse.ok) {
+                              if (motmResponse.status === 403) {
+                                console.error('MOTM deadline passed:', motmData);
+                                showAlert({
+                                  type: 'error',
+                                  title: 'Deadline Passed',
+                                  message: `❌ ${motmData.error || 'Deadline has passed'}. MOTM can no longer be saved.`
+                                });
+                                setIsResultMode(false);
+                                return;
+                              }
+                              console.error('Failed to save MOTM:', motmData);
+                              throw new Error(motmData.error || 'Failed to save Man of the Match');
+                            }
                             console.log('MOTM saved successfully:', motmPlayerName);
                           }
 
@@ -4840,7 +4924,7 @@ export default function FixturePage() {
                           showAlert({
                             type: 'error',
                             title: 'Save Failed',
-                            message: 'Failed to save results'
+                            message: error?.message || 'Failed to save results'
                           });
                         } finally {
                           setIsSaving(false);
@@ -4854,6 +4938,7 @@ export default function FixturePage() {
 
                     {/* Save as Draft Button */}
                     <button
+                      type="button"
                       onClick={async () => {
                         // Validate all results are entered
                         const allResultsEntered = Object.values(matchResults).every(
@@ -4879,27 +4964,12 @@ export default function FixturePage() {
                             ...(matchResults[idx]?.away_player_goals ? { away_player_goals: matchResults[idx].away_player_goals } : {}),
                             home_goals: matchResults[idx]?.home_goals ?? 0,
                             away_goals: matchResults[idx]?.away_goals ?? 0,
+                            home_extra_goals: Math.max(0, Number(matchResults[idx]?.home_extra_goals ?? 0) || 0),
+                            away_extra_goals: Math.max(0, Number(matchResults[idx]?.away_extra_goals ?? 0) || 0),
                           }));
 
-                          let motmPlayerName: string | null = null;
-                          if (motmPlayerId) {
-                            for (const m of matchups) {
-                              const hIds: string[] = (m as any).home_player_ids || (m.home_player_id ? [m.home_player_id] : []);
-                              const hNames: string[] = (m as any).home_player_names || (m.home_player_name ? [m.home_player_name] : []);
-                              const hIdx = hIds.indexOf(motmPlayerId);
-                              if (hIdx !== -1) {
-                                motmPlayerName = hNames[hIdx] || m.home_player_name || null;
-                                break;
-                              }
-                              const aIds: string[] = (m as any).away_player_ids || (m.away_player_id ? [m.away_player_id] : []);
-                              const aNames: string[] = (m as any).away_player_names || (m.away_player_name ? [m.away_player_name] : []);
-                              const aIdx = aIds.indexOf(motmPlayerId);
-                              if (aIdx !== -1) {
-                                motmPlayerName = aNames[aIdx] || m.away_player_name || null;
-                                break;
-                              }
-                            }
-                          }
+                          const normalizedMotmId = motmPlayerId?.trim() || null;
+                          const motmPlayerName = resolveMotmPlayerName(matchups, normalizedMotmId);
 
                           const response = await fetchWithTokenRefresh(`/api/fixtures/${fixtureId}/draft-results`, {
                             method: 'PUT',
@@ -4907,7 +4977,7 @@ export default function FixturePage() {
                             body: JSON.stringify({
                               results,
                               entered_by: user!.uid,
-                              motm_player_id: motmPlayerId,
+                              motm_player_id: normalizedMotmId,
                               motm_player_name: motmPlayerName,
                               home_penalty_goals: isTT ? 0 : homePenaltyGoals,
                               away_penalty_goals: isTT ? 0 : awayPenaltyGoals,
@@ -4972,6 +5042,10 @@ export default function FixturePage() {
 
                         const isTT = (fixture as any)?.tournament_type === 'triple_threat' || (fixture as any)?.matchday_format === 'triple_threat';
 
+                        // Calculate extra goals per team across matchups
+                        const homeExtraGoalsSum = matchups.reduce((sum, m) => sum + (m.home_extra_goals ?? 0), 0);
+                        const awayExtraGoalsSum = matchups.reduce((sum, m) => sum + (m.away_extra_goals ?? 0), 0);
+
                         // Calculate scores based on tournament system
                         let homeTotalScore, awayTotalScore;
                         let homeTTWins = 0, awayTTWins = 0, ttDraws = 0;
@@ -4983,6 +5057,10 @@ export default function FixturePage() {
                               mode: resolveTripleThreatMode(m as any),
                               home_goals: m.home_goals,
                               away_goals: m.away_goals,
+                              home_extra_goals: m.home_extra_goals,
+                              away_extra_goals: m.away_extra_goals,
+                              home_sub_penalty: m.home_sub_penalty,
+                              away_sub_penalty: m.away_sub_penalty,
                             }))
                           );
                           homeTTWins = ttRes.home_matches_won;
@@ -4997,12 +5075,10 @@ export default function FixturePage() {
                           
                           matchups.forEach(m => {
                             if (m.home_goals !== null && m.away_goals !== null) {
-                              const homeMatchupScore = (m.home_goals ?? 0) + (m.away_sub_penalty ?? 0);
-                              const awayMatchupScore = (m.away_goals ?? 0) + (m.home_sub_penalty ?? 0);
-                              
-                              if (homeMatchupScore > awayMatchupScore) {
+                              const eff = getEffectiveMatchScores(m);
+                              if (eff.effectiveHome > eff.effectiveAway) {
                                 homePoints += 3; // Home wins
-                              } else if (awayMatchupScore > homeMatchupScore) {
+                              } else if (eff.effectiveAway > eff.effectiveHome) {
                                 awayPoints += 3; // Away wins
                               } else {
                                 homePoints += 1; // Draw
@@ -5015,9 +5091,9 @@ export default function FixturePage() {
                           homeTotalScore = homePoints + homePenaltyGoals;
                           awayTotalScore = awayPoints + awayPenaltyGoals;
                         } else {
-                          // Goal-based scoring: sum of all goals
-                          homeTotalScore = homePlayerGoals + awaySubPenalties + homePenaltyGoals;
-                          awayTotalScore = awayPlayerGoals + homeSubPenalties + awayPenaltyGoals;
+                          // Goal-based scoring: sum of all goals + extra goals + opponent sub penalties + fine penalties
+                          homeTotalScore = homePlayerGoals + homeExtraGoalsSum + awaySubPenalties + homePenaltyGoals;
+                          awayTotalScore = awayPlayerGoals + awayExtraGoalsSum + homeSubPenalties + awayPenaltyGoals;
                         }
 
                         const winner = homeTotalScore > awayTotalScore ? 'home' : awayTotalScore > homeTotalScore ? 'away' : 'draw';
@@ -5120,21 +5196,14 @@ export default function FixturePage() {
 
                       {/* Man of the Match Display */}
                       {fixture.motm_player_name && (() => {
-                        const motmId = fixture.motm_player_id;
-                        const motmMatch = matchups.find(m => {
-                          const hIds = (m as any).home_player_ids || (m.home_player_id ? [m.home_player_id] : []);
-                          const aIds = (m as any).away_player_ids || (m.away_player_id ? [m.away_player_id] : []);
-                          return (motmId && (hIds.includes(motmId) || aIds.includes(motmId))) ||
-                            m.home_player_name === fixture.motm_player_name ||
-                            m.away_player_name === fixture.motm_player_name;
-                        });
-                        const isHomeMotm = motmMatch ? (
-                          ((motmMatch as any).home_player_ids || (motmMatch.home_player_id ? [motmMatch.home_player_id] : [])).includes(motmId || '') ||
-                          motmMatch.home_player_name === fixture.motm_player_name
-                        ) : false;
+                        const { isHome: isHomeMotm, matchedId } = findMotmDisplayInfo(
+                          matchups,
+                          fixture.motm_player_id,
+                          fixture.motm_player_name
+                        );
                         const squadMap = isHomeMotm ? homeSquadById : awaySquadById;
                         const squadByName = isHomeMotm ? homeSquadByName : awaySquadByName;
-                        const playerMatch = squadMap.get(motmId || '') || squadByName.get(fixture.motm_player_name?.toLowerCase() || '');
+                        const playerMatch = squadMap.get(matchedId || '') || squadByName.get(fixture.motm_player_name?.toLowerCase() || '');
                         const category = playerMatch?.category;
 
                         return (
@@ -5171,9 +5240,10 @@ export default function FixturePage() {
                       {/* Matchup Results */}
                       {matchups.map((matchup, idx) => {
                         const hasResult = matchup.home_goals !== null && matchup.away_goals !== null;
-                        const homeWon = hasResult && matchup.home_goals! > matchup.away_goals!;
-                        const awayWon = hasResult && matchup.away_goals! > matchup.home_goals!;
-                        const isDraw = hasResult && matchup.home_goals === matchup.away_goals;
+                        const effMatch = getEffectiveMatchScores(matchup);
+                        const homeWon = hasResult && effMatch.effectiveHome > effMatch.effectiveAway;
+                        const awayWon = hasResult && effMatch.effectiveAway > effMatch.effectiveHome;
+                        const isDraw = hasResult && effMatch.effectiveHome === effMatch.effectiveAway;
                         const motmId = fixture.motm_player_id;
                         const homePlayerIds = (matchup as any).home_player_ids || (matchup.home_player_id ? [matchup.home_player_id] : []);
                         const awayPlayerIds = (matchup as any).away_player_ids || (matchup.away_player_id ? [matchup.away_player_id] : []);
@@ -5226,31 +5296,7 @@ export default function FixturePage() {
                               )}
                             </div>
 
-                            {/* Substitution Warnings */}
-                            {(matchup.home_substituted || matchup.away_substituted) && (
-                              <div className="mb-3 p-3 bg-orange-50/20 border border-orange-200 rounded-xl font-mono">
-                                <div className="flex items-start gap-2">
-                                  <svg className="w-5 h-5 text-orange-600 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-                                  </svg>
-                                  <div className="flex-1 text-xs">
-                                    <p className="font-semibold text-orange-900 mb-1"><AlertTriangle className="w-3 h-3 inline text-orange-500 mr-1" /> Substitution Penalties Applied</p>
-                                    {matchup.home_substituted && (
-                                      <p className="text-orange-700 mb-0.5">
-                                        <RotateCcw className="w-3 h-3 inline text-orange-500 mr-1" /> Home: {matchup.home_original_player_name} {"->"} {matchup.home_player_name}
-                                        <span className="font-bold ml-1">(+{matchup.home_sub_penalty || 0} goals to {fixture.away_team_name})</span>
-                                      </p>
-                                    )}
-                                    {matchup.away_substituted && (
-                                      <p className="text-orange-700">
-                                        🔁 Away: {matchup.away_original_player_name} {"->"} {matchup.away_player_name}
-                                        <span className="font-bold ml-1">(+{matchup.away_sub_penalty || 0} goals to {fixture.home_team_name})</span>
-                                      </p>
-                                    )}
-                                  </div>
-                                </div>
-                              </div>
-                            )}
+                            {renderMatchAdjustmentsBanner(matchup)}
 
                             {/* Main Matchup Display */}
                             <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr] gap-3 sm:gap-4 items-center">
@@ -5698,8 +5744,17 @@ export default function FixturePage() {
                 {(() => {
                   const matchup = matchups[subMatchupIndex];
                   const isHome = subSide === 'home';
-                  const currentPlayerId = isHome ? matchup.home_player_id : matchup.away_player_id;
-                  const currentPlayerName = isHome ? matchup.home_player_name : matchup.away_player_name;
+                  const rawIds = isHome ? matchup.home_player_ids : matchup.away_player_ids;
+                  const rawNames = isHome ? matchup.home_player_names : matchup.away_player_names;
+                  const sideIds = Array.isArray(rawIds) && rawIds.length > 0
+                    ? rawIds
+                    : (isHome ? (matchup.home_player_id ? [matchup.home_player_id] : []) : (matchup.away_player_id ? [matchup.away_player_id] : []));
+                  const sideNames = Array.isArray(rawNames) && rawNames.length > 0
+                    ? rawNames
+                    : (isHome ? (matchup.home_player_name ? [matchup.home_player_name] : []) : (matchup.away_player_name ? [matchup.away_player_name] : []));
+                  const targetSlot = Math.min(Math.max(0, subSlotIdx), Math.max(0, sideIds.length - 1));
+                  const currentPlayerId = sideIds[targetSlot] || (isHome ? matchup.home_player_id : matchup.away_player_id);
+                  const currentPlayerName = sideNames[targetSlot] || (isHome ? matchup.home_player_name : matchup.away_player_name);
                   const squadMap = isHome ? homeSquadById : awaySquadById;
                   const squadByName = isHome ? homeSquadByName : awaySquadByName;
                   const playerMatch = squadMap.get(currentPlayerId) || squadByName.get(currentPlayerName?.toLowerCase());
@@ -5707,6 +5762,33 @@ export default function FixturePage() {
 
                   return (
                     <div className="space-y-3 font-mono text-xs">
+                      {sideIds.length > 1 && (
+                        <div>
+                          <span className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">
+                            Select Player to Sub Out (Co-op 2v2)
+                          </span>
+                          <div className="grid grid-cols-2 gap-2">
+                            {sideIds.map((pid, sIdx) => (
+                              <button
+                                key={`sub-slot-${pid}-${sIdx}`}
+                                type="button"
+                                onClick={() => {
+                                  setSubSlotIdx(sIdx);
+                                  setSubNewPlayerId('');
+                                }}
+                                className={`no-console-override px-2.5 py-2 rounded-xl border text-left transition-all cursor-pointer ${
+                                  targetSlot === sIdx
+                                    ? 'bg-amber-50 border-amber-400 text-amber-950 font-black'
+                                    : 'bg-slate-50 border-slate-200 text-slate-700 font-bold hover:border-slate-300'
+                                }`}
+                              >
+                                <span className="block text-[9px] text-slate-400 uppercase">Slot {sIdx + 1}</span>
+                                <span className="truncate block text-xs">{sideNames[sIdx] || pid}</span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                       <div className="bg-slate-50 border border-slate-200 p-3 rounded-xl flex items-center justify-between gap-3">
                         <div className="flex items-center gap-3">
                           <PlayerPhoto
@@ -5743,59 +5825,77 @@ export default function FixturePage() {
                   Select Replacement Player
                 </label>
                 <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-                  {(subSide === 'home' ? homePlayers : awayPlayers)
-                    .filter(player => {
-                      if (subMatchupIndex === null) return true;
-                      const currentMatchup = matchups[subMatchupIndex];
-                      const currentPlayerId = subSide === 'home'
-                        ? currentMatchup.home_player_id
-                        : currentMatchup.away_player_id;
-                      return player.player_id !== currentPlayerId;
-                    })
-                    .map((player) => {
-                      const isSelected = subNewPlayerId === player.player_id;
-                      const squadMap = subSide === 'home' ? homeSquadById : awaySquadById;
-                      const playerMatch = squadMap.get(player.player_id) || player;
-                      const category = playerMatch?.category || player.category || 'realplayer';
+                  {(() => {
+                    const isHome = subSide === 'home';
+                    const isTTFixtureModal = Boolean(
+                      (fixture as any)?.tournament_type === 'triple_threat' ||
+                      (fixture as any)?.matchday_format === 'triple_threat' ||
+                      matchups.some(m => !!(m as any).match_mode)
+                    );
+                    const squadMap = isHome ? homeSquadById : awaySquadById;
+                    const fallbackList = isHome ? homePlayers : awayPlayers;
+                    const baseList = squadMap.size > 0 ? Array.from(squadMap.values()) : fallbackList;
 
-                      return (
-                        <div
-                          key={player.player_id}
-                          onClick={() => setSubNewPlayerId(player.player_id)}
-                          className={`flex items-center justify-between p-2.5 rounded-xl border cursor-pointer transition-all ${
-                            isSelected
-                              ? 'bg-amber-50 border-amber-400 shadow-sm'
-                              : 'bg-white border-slate-200 hover:border-slate-300'
-                          }`}
-                        >
-                          <div className="flex items-center gap-3 min-w-0">
-                            <PlayerPhoto
-                              photoUrl={playerMatch?.photo_url || player.photo_url}
-                              playerName={player.name || player.player_name}
-                              size={36}
-                              shape="circle"
-                              posXCircle={playerMatch?.photo_position_x_circle}
-                              posYCircle={playerMatch?.photo_position_y_circle}
-                              scaleCircle={playerMatch?.photo_scale_circle}
-                              className="border border-slate-300 flex-shrink-0"
-                            />
-                            <div className="flex flex-col min-w-0">
-                              <span className="font-extrabold text-xs text-slate-900 truncate">
-                                {player.name || player.player_name}
-                              </span>
-                              <span className={`inline-block text-[8px] uppercase tracking-wider px-1.5 py-0.2 rounded border self-start mt-0.5 ${getCategoryBadgeClass(category)}`}>
-                                {category}
-                              </span>
+                    const excludedIds = new Set<string>();
+                    if (isTTFixtureModal) {
+                      matchups.forEach((m) => {
+                        const ids = isHome
+                          ? (Array.isArray(m.home_player_ids) && m.home_player_ids.length > 0 ? m.home_player_ids : (m.home_player_id ? [m.home_player_id] : []))
+                          : (Array.isArray(m.away_player_ids) && m.away_player_ids.length > 0 ? m.away_player_ids : (m.away_player_id ? [m.away_player_id] : []));
+                        ids.forEach((id) => id && excludedIds.add(String(id)));
+                      });
+                    } else if (subMatchupIndex !== null) {
+                      const currentMatchup = matchups[subMatchupIndex];
+                      const currentPlayerId = isHome ? currentMatchup.home_player_id : currentMatchup.away_player_id;
+                      if (currentPlayerId) excludedIds.add(String(currentPlayerId));
+                    }
+
+                    return baseList
+                      .filter(player => player?.player_id && !excludedIds.has(String(player.player_id)))
+                      .map((player) => {
+                        const isSelected = subNewPlayerId === player.player_id;
+                        const playerMatch = squadMap.get(player.player_id) || player;
+                        const category = playerMatch?.category || player.category || 'realplayer';
+
+                        return (
+                          <div
+                            key={player.player_id}
+                            onClick={() => setSubNewPlayerId(player.player_id)}
+                            className={`flex items-center justify-between p-2.5 rounded-xl border cursor-pointer transition-all ${
+                              isSelected
+                                ? 'bg-amber-50 border-amber-400 shadow-sm'
+                                : 'bg-white border-slate-200 hover:border-slate-300'
+                            }`}
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <PlayerPhoto
+                                photoUrl={playerMatch?.photo_url || player.photo_url}
+                                playerName={player.player_name || player.name}
+                                size={36}
+                                shape="circle"
+                                posXCircle={playerMatch?.photo_position_x_circle}
+                                posYCircle={playerMatch?.photo_position_y_circle}
+                                scaleCircle={playerMatch?.photo_scale_circle}
+                                className="border border-slate-300 flex-shrink-0"
+                              />
+                              <div className="flex flex-col min-w-0">
+                                <span className="font-extrabold text-xs text-slate-900 truncate">
+                                  {player.player_name || player.name}
+                                </span>
+                                <span className={`inline-block text-[8px] uppercase tracking-wider px-1.5 py-0.2 rounded border self-start mt-0.5 ${getCategoryBadgeClass(category)}`}>
+                                  {category}
+                                </span>
+                              </div>
                             </div>
+                            {isSelected && (
+                              <span className="text-amber-600 font-bold text-[10px] uppercase bg-amber-100 border border-amber-200 px-2 py-0.5 rounded-lg whitespace-nowrap">
+                                Selected ✓
+                              </span>
+                            )}
                           </div>
-                          {isSelected && (
-                            <span className="text-amber-600 font-bold text-[10px] uppercase bg-amber-100 border border-amber-200 px-2 py-0.5 rounded-lg whitespace-nowrap">
-                              Selected ✓
-                            </span>
-                          )}
-                        </div>
-                      );
-                    })}
+                        );
+                      });
+                  })()}
                 </div>
                 {subNewPlayerId && (
                   <div className="mt-3 p-3 bg-orange-50 border border-orange-200 rounded-xl font-mono text-xs">

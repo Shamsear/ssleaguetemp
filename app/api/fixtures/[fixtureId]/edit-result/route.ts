@@ -349,7 +349,7 @@ export async function PATCH(
     `;
 
 
-    // Step 3: Normalize per-player Co-op goals & update matchups with new scores and sub penalties
+    // Step 3: Normalize per-player Co-op goals & update matchups with new scores, extra goals, and sub penalties
     console.log('Updating matchups...');
     const normalizedMatchups = matchups.map((m: any) => ({
       ...m,
@@ -359,6 +359,8 @@ export async function PATCH(
     for (const matchup of normalizedMatchups) {
       const hasHomeSubPenalty = matchup.home_sub_penalty !== undefined;
       const hasAwaySubPenalty = matchup.away_sub_penalty !== undefined;
+      const hasHomeExtraGoals = matchup.home_extra_goals !== undefined;
+      const hasAwayExtraGoals = matchup.away_extra_goals !== undefined;
 
       await sql`
         UPDATE matchups
@@ -367,22 +369,29 @@ export async function PATCH(
           away_goals = ${matchup.away_goals},
           home_player_goals = ${matchup.home_player_goals},
           away_player_goals = ${matchup.away_player_goals},
-          home_sub_penalty = ${hasHomeSubPenalty ? matchup.home_sub_penalty : sql`home_sub_penalty`},
-          away_sub_penalty = ${hasAwaySubPenalty ? matchup.away_sub_penalty : sql`away_sub_penalty`},
+          home_sub_penalty = ${hasHomeSubPenalty ? Math.max(0, Number(matchup.home_sub_penalty) || 0) : sql`home_sub_penalty`},
+          away_sub_penalty = ${hasAwaySubPenalty ? Math.max(0, Number(matchup.away_sub_penalty) || 0) : sql`away_sub_penalty`},
+          home_extra_goals = ${hasHomeExtraGoals ? matchup.home_extra_goals : sql`home_extra_goals`},
+          away_extra_goals = ${hasAwayExtraGoals ? matchup.away_extra_goals : sql`away_extra_goals`},
           updated_at = NOW()
         WHERE fixture_id = ${fixtureId}
           AND position = ${matchup.position}
       `;
     }
 
-    // Fetch updated matchups to get fresh sub penalties, match_mode, and Co-op player IDs
+    // Fetch updated matchups to get fresh sub penalties, extra goals, match_mode, and Co-op player IDs
     const updatedMatchupsRes = await sql`
-      SELECT position, match_mode, home_player_id, away_player_id, home_player_ids, away_player_ids, home_sub_penalty, away_sub_penalty
+      SELECT
+        position, match_mode, home_player_id, away_player_id, home_player_ids, away_player_ids,
+        COALESCE(home_sub_penalty, 0) as home_sub_penalty,
+        COALESCE(away_sub_penalty, 0) as away_sub_penalty,
+        COALESCE(home_extra_goals, 0) as home_extra_goals,
+        COALESCE(away_extra_goals, 0) as away_extra_goals
       FROM matchups WHERE fixture_id = ${fixtureId}
     `;
-    const dbModeByPos = new Map<number, string>();
+    const dbMetaByPos = new Map<number, any>();
     updatedMatchupsRes.forEach((um: any) => {
-      if (um.match_mode) dbModeByPos.set(um.position, um.match_mode);
+      dbMetaByPos.set(um.position, um);
     });
 
     // Step 4: Calculate new fixture totals
@@ -397,15 +406,22 @@ export async function PATCH(
 
     if (isTripleThreat) {
       const ttResult = calculateTripleThreatFixture(
-        normalizedMatchups.map((m: any) => ({
-          position: m.position,
-          mode: resolveTripleThreatMode({
-            mode: m.match_mode || dbModeByPos.get(m.position),
+        normalizedMatchups.map((m: any) => {
+          const um = dbMetaByPos.get(m.position);
+          return {
             position: m.position,
-          }),
-          home_goals: m.home_goals ?? 0,
-          away_goals: m.away_goals ?? 0,
-        }))
+            mode: resolveTripleThreatMode({
+              mode: m.match_mode || um?.match_mode,
+              position: m.position,
+            }),
+            home_goals: m.home_goals ?? 0,
+            away_goals: m.away_goals ?? 0,
+            home_extra_goals: m.home_extra_goals ?? Number(um?.home_extra_goals || 0),
+            away_extra_goals: m.away_extra_goals ?? Number(um?.away_extra_goals || 0),
+            home_sub_penalty: m.home_sub_penalty !== undefined ? Number(m.home_sub_penalty) || 0 : Number(um?.home_sub_penalty || 0),
+            away_sub_penalty: m.away_sub_penalty !== undefined ? Number(m.away_sub_penalty) || 0 : Number(um?.away_sub_penalty || 0),
+          };
+        })
       );
 
       totalHomeScore = ttResult.home_total_points;
@@ -434,17 +450,19 @@ export async function PATCH(
       const matchupHomeGoals = normalizedMatchups.reduce((sum: number, m: any) => sum + (m.home_goals || 0), 0);
       const matchupAwayGoals = normalizedMatchups.reduce((sum: number, m: any) => sum + (m.away_goals || 0), 0);
 
-      // Get sub penalties from updated matchups
+      // Get sub penalties and extra goals from updated matchups
       const totalHomeSubPenalty = updatedMatchupsRes.reduce((sum: number, m: any) => sum + (Number(m.home_sub_penalty) || 0), 0);
       const totalAwaySubPenalty = updatedMatchupsRes.reduce((sum: number, m: any) => sum + (Number(m.away_sub_penalty) || 0), 0);
+      const totalHomeExtraGoals = updatedMatchupsRes.reduce((sum: number, m: any) => sum + (Number(m.home_extra_goals) || 0), 0);
+      const totalAwayExtraGoals = updatedMatchupsRes.reduce((sum: number, m: any) => sum + (Number(m.away_extra_goals) || 0), 0);
 
       // Get fine penalty goals
       homePenaltyGoalsVal = home_penalty_goals !== undefined ? Number(home_penalty_goals) || 0 : Number(fixture.home_penalty_goals) || 0;
       awayPenaltyGoalsVal = away_penalty_goals !== undefined ? Number(away_penalty_goals) || 0 : Number(fixture.away_penalty_goals) || 0;
 
-      // Calculate final scores including penalties
-      totalHomeScore = matchupHomeGoals + totalAwaySubPenalty + homePenaltyGoalsVal;
-      totalAwayScore = matchupAwayGoals + totalHomeSubPenalty + awayPenaltyGoalsVal;
+      // Calculate final scores including penalties and per-match extra goals
+      totalHomeScore = matchupHomeGoals + totalHomeExtraGoals + totalAwaySubPenalty + homePenaltyGoalsVal;
+      totalAwayScore = matchupAwayGoals + totalAwayExtraGoals + totalHomeSubPenalty + awayPenaltyGoalsVal;
     }
 
     // Determine result

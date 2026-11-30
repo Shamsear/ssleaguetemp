@@ -20,6 +20,8 @@ interface Matchup {
   away_substituted?: boolean;
   away_original_player_name?: string;
   away_sub_penalty?: number;
+  home_extra_goals?: number;
+  away_extra_goals?: number;
   home_player_ids?: string[];
   home_player_names?: string[];
   away_player_ids?: string[];
@@ -113,17 +115,21 @@ export default function PublicFixtureDetailPage() {
     const homePlayerGoals = matchups.reduce((sum, m) => sum + (m.home_goals ?? 0), 0);
     const awayPlayerGoals = matchups.reduce((sum, m) => sum + (m.away_goals ?? 0), 0);
     
+    const homeExtraGoals = matchups.reduce((sum, m) => sum + (m.home_extra_goals ?? 0), 0);
+    const awayExtraGoals = matchups.reduce((sum, m) => sum + (m.away_extra_goals ?? 0), 0);
     const homeSubPenalties = matchups.reduce((sum, m) => sum + (m.home_sub_penalty ?? 0), 0);
     const awaySubPenalties = matchups.reduce((sum, m) => sum + (m.away_sub_penalty ?? 0), 0);
     
-    const homeTotalGoals = homePlayerGoals + awaySubPenalties + (fixture.home_penalty_goals ?? 0);
-    const awayTotalGoals = awayPlayerGoals + homeSubPenalties + (fixture.away_penalty_goals ?? 0);
+    const homeTotalGoals = homePlayerGoals + homeExtraGoals + awaySubPenalties + (fixture.home_penalty_goals ?? 0);
+    const awayTotalGoals = awayPlayerGoals + awayExtraGoals + homeSubPenalties + (fixture.away_penalty_goals ?? 0);
 
     return {
       home: homeTotalGoals,
       away: awayTotalGoals,
       homePlayerGoals,
       awayPlayerGoals,
+      homeExtraGoals,
+      awayExtraGoals,
       homeSubPenalties,
       awaySubPenalties
     };
@@ -297,7 +303,12 @@ export default function PublicFixtureDetailPage() {
                       {matchup.home_substituted && (
                         <p className="text-[10px] text-amber-650 font-mono mt-0.5">
                           <Repeat className="w-3.5 h-3.5 text-slate-500 inline mr-1 align-text-bottom" /> SUB: {matchup.home_original_player_name}
-                          {matchup.home_sub_penalty ? ` (-${matchup.home_sub_penalty} PTS)` : ''}
+                          {matchup.home_sub_penalty ? ` (+${matchup.home_sub_penalty} to ${fixture.away_team_name})` : ''}
+                        </p>
+                      )}
+                      {(matchup.home_extra_goals || 0) > 0 && (
+                        <p className="text-[10px] text-amber-700 font-mono font-bold mt-0.5">
+                          +{matchup.home_extra_goals} Extra Goal{matchup.home_extra_goals === 1 ? '' : 's'}
                         </p>
                       )}
                     </div>
@@ -309,6 +320,11 @@ export default function PublicFixtureDetailPage() {
                           <span className="text-lg font-black text-slate-900 bg-white border border-slate-200 px-3 py-1 rounded-lg">
                             {matchup.home_goals ?? 0} - {matchup.away_goals ?? 0}
                           </span>
+                          {((matchup.home_extra_goals || 0) > 0 || (matchup.away_extra_goals || 0) > 0 || (matchup.home_sub_penalty || 0) > 0 || (matchup.away_sub_penalty || 0) > 0) && (
+                            <span className="text-[9px] text-amber-700 block mt-1 font-bold">
+                              Match: {(matchup.home_goals ?? 0) + (matchup.home_extra_goals ?? 0) + (matchup.away_sub_penalty ?? 0)} - {(matchup.away_goals ?? 0) + (matchup.away_extra_goals ?? 0) + (matchup.home_sub_penalty ?? 0)}
+                            </span>
+                          )}
                           <span className="text-[8px] text-slate-400 block mt-1.5 font-bold uppercase tracking-wider">
                             {matchup.match_duration || 6} MIN
                           </span>
@@ -338,7 +354,12 @@ export default function PublicFixtureDetailPage() {
                       {matchup.away_substituted && (
                         <p className="text-[10px] text-amber-655 font-mono mt-0.5">
                           <Repeat className="w-3.5 h-3.5 text-slate-500 inline mr-1 align-text-bottom" /> SUB: {matchup.away_original_player_name}
-                          {matchup.away_sub_penalty ? ` (-${matchup.away_sub_penalty} PTS)` : ''}
+                          {matchup.away_sub_penalty ? ` (+${matchup.away_sub_penalty} to ${fixture.home_team_name})` : ''}
+                        </p>
+                      )}
+                      {(matchup.away_extra_goals || 0) > 0 && (
+                        <p className="text-[10px] text-amber-700 font-mono font-bold mt-0.5">
+                          +{matchup.away_extra_goals} Extra Goal{matchup.away_extra_goals === 1 ? '' : 's'}
                         </p>
                       )}
                     </div>
@@ -367,6 +388,12 @@ export default function PublicFixtureDetailPage() {
                     <span className="text-slate-400 uppercase tracking-wide text-[9px]">Player Goals</span>
                     <span className="font-bold text-slate-800">{scores.homePlayerGoals}</span>
                   </div>
+                  {(scores.homeExtraGoals || 0) > 0 && (
+                    <div className="flex justify-between items-center">
+                      <span className="text-slate-400 uppercase tracking-wide text-[9px]">Match Extra Goals</span>
+                      <span className="font-bold text-amber-600">+{scores.homeExtraGoals}</span>
+                    </div>
+                  )}
                   {(scores.awaySubPenalties || 0) > 0 && (
                     <div className="flex justify-between items-center">
                       <span className="text-slate-400 uppercase tracking-wide text-[9px]">Opponent Sub Penalties</span>
@@ -396,6 +423,12 @@ export default function PublicFixtureDetailPage() {
                     <span className="text-slate-400 uppercase tracking-wide text-[9px]">Player Goals</span>
                     <span className="font-bold text-slate-800">{scores.awayPlayerGoals}</span>
                   </div>
+                  {(scores.awayExtraGoals || 0) > 0 && (
+                    <div className="flex justify-between items-center">
+                      <span className="text-slate-400 uppercase tracking-wide text-[9px]">Match Extra Goals</span>
+                      <span className="font-bold text-amber-600">+{scores.awayExtraGoals}</span>
+                    </div>
+                  )}
                   {(scores.homeSubPenalties || 0) > 0 && (
                     <div className="flex justify-between items-center">
                       <span className="text-slate-400 uppercase tracking-wide text-[9px]">Opponent Sub Penalties</span>

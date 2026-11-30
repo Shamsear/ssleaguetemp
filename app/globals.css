@@ -618,7 +618,7 @@ button[class*="hover:translate-x-"]:hover::before {
 }
 
 /* Override all buttons inside console-card to match retro style */
-.console-card button {
+.console-card button:not(.no-console-override) {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace !important;
   font-size: 0.75rem !important; /* text-xs */
   font-weight: 700 !important; /* font-bold */
@@ -629,46 +629,46 @@ button[class*="hover:translate-x-"]:hover::before {
 }
 
 /* Active console-card button states (representing selected items in toggles/timing groups) */
-.console-card button.bg-blue-600,
-.console-card button.bg-purple-600,
-.console-card button.bg-indigo-600,
-.console-card button.bg-green-600,
-.console-card button.bg-primary,
-.console-card button[type="submit"] {
+.console-card button:not(.no-console-override).bg-blue-600,
+.console-card button:not(.no-console-override).bg-purple-600,
+.console-card button:not(.no-console-override).bg-indigo-600,
+.console-card button:not(.no-console-override).bg-green-600,
+.console-card button:not(.no-console-override).bg-primary,
+.console-card button:not(.no-console-override)[type="submit"] {
   background: #1e293b !important; /* bg-slate-800 */
   border: 1px solid #1e293b !important;
   color: #ffffff !important;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05) !important;
 }
 
-.console-card button.bg-blue-600:hover:not(:disabled),
-.console-card button.bg-purple-600:hover:not(:disabled),
-.console-card button.bg-indigo-600:hover:not(:disabled),
-.console-card button.bg-green-600:hover:not(:disabled),
-.console-card button.bg-primary:hover:not(:disabled),
-.console-card button[type="submit"]:hover:not(:disabled) {
+.console-card button:not(.no-console-override).bg-blue-600:hover:not(:disabled),
+.console-card button:not(.no-console-override).bg-purple-600:hover:not(:disabled),
+.console-card button:not(.no-console-override).bg-indigo-600:hover:not(:disabled),
+.console-card button:not(.no-console-override).bg-green-600:hover:not(:disabled),
+.console-card button:not(.no-console-override).bg-primary:hover:not(:disabled),
+.console-card button:not(.no-console-override)[type="submit"]:hover:not(:disabled) {
   background: #334155 !important; /* bg-slate-700 */
   border-color: #334155 !important;
   box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08) !important;
 }
 
 /* Inactive console-card button states */
-.console-card button.bg-white,
-.console-card button.bg-gray-100,
-.console-card button.bg-slate-100 {
+.console-card button:not(.no-console-override).bg-white,
+.console-card button:not(.no-console-override).bg-gray-100,
+.console-card button:not(.no-console-override).bg-slate-100 {
   background: #ffffff !important;
   border: 1px solid rgba(15, 23, 42, 0.15) !important;
   color: #64748b !important; /* text-slate-400 */
 }
 
-.console-card button.bg-white:hover:not(:disabled),
-.console-card button.bg-gray-100:hover:not(:disabled),
-.console-card button.bg-slate-100:hover:not(:disabled) {
+.console-card button:not(.no-console-override).bg-white:hover:not(:disabled),
+.console-card button:not(.no-console-override).bg-gray-100:hover:not(:disabled),
+.console-card button:not(.no-console-override).bg-slate-100:hover:not(:disabled) {
   background: #f8fafc !important; /* bg-slate-50 */
   color: #1e293b !important;
 }
 
-.console-card button:disabled {
+.console-card button:not(.no-console-override):disabled {
   opacity: 0.5 !important;
   cursor: not-allowed !important;
 }

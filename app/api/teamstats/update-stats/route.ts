@@ -75,10 +75,10 @@ export async function POST(request: NextRequest) {
       console.log(`✓ Triple Threat scoring: Home ${homeTeamGoals} points - ${awayTeamGoals} points Away | Result: ${homeWon ? 'Home Win' : awayWon ? 'Away Win' : 'Draw'}`);
     } else {
       if (matchups && Array.isArray(matchups)) {
-        for (const matchup of matchups as MatchupResult[]) {
+        for (const matchup of matchups as (MatchupResult & { home_extra_goals?: number; away_extra_goals?: number })[]) {
           if (matchup.home_goals !== null && matchup.away_goals !== null) {
-            homeTeamGoals += matchup.home_goals;
-            awayTeamGoals += matchup.away_goals;
+            homeTeamGoals += matchup.home_goals + (Number(matchup.home_extra_goals) || 0);
+            awayTeamGoals += matchup.away_goals + (Number(matchup.away_extra_goals) || 0);
           }
         }
       }

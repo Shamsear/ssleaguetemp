@@ -19,6 +19,7 @@ import {
   calculateTripleThreatFixture,
   extractTripleThreatLineupFromMatchups,
   formatTripleThreatLineupCopy,
+  getEffectiveMatchScores,
   getTripleThreatModeDisplay,
   resolveTripleThreatMode,
 } from '@/lib/tournament/triple-threat-engine';
@@ -35,6 +36,8 @@ interface Matchup {
   position: number;
   home_sub_penalty?: number;
   away_sub_penalty?: number;
+  home_extra_goals?: number;
+  away_extra_goals?: number;
   home_substituted?: boolean;
   away_substituted?: boolean;
   match_mode?: 'coop' | 'duo' | 'single' | 'individual' | string;
@@ -115,6 +118,7 @@ export default function CommitteeFixtureDetailPage() {
     [key: number]: { home: number; away: number; homePlayers?: number[]; awayPlayers?: number[] };
   }>({});
   const [editedSubPenalties, setEditedSubPenalties] = useState<{ [key: number]: { home: number, away: number } }>({});
+  const [editedExtraGoals, setEditedExtraGoals] = useState<{ [key: number]: { home: number; away: number } }>({});
   const [motmPlayerId, setMotmPlayerId] = useState<string | null>(null);
   const [motmPlayerName, setMotmPlayerName] = useState<string | null>(null);
   const [homePenaltyGoals, setHomePenaltyGoals] = useState<number>(0);
@@ -223,9 +227,10 @@ export default function CommitteeFixtureDetailPage() {
       if (matchupsData.matchups) {
         setMatchups(matchupsData.matchups);
 
-        // Initialize edited scores and sub penalties (with per-player arrays for Co-op 2v2)
+        // Initialize edited scores, sub penalties, and extra goals (with per-player arrays for Co-op 2v2)
         const scores: { [key: number]: { home: number; away: number; homePlayers?: number[]; awayPlayers?: number[] } } = {};
         const subPenalties: { [key: number]: { home: number, away: number } } = {};
+        const extraGoals: { [key: number]: { home: number; away: number } } = {};
         matchupsData.matchups.forEach((m: Matchup) => {
           const isCoop =
             resolveTripleThreatMode(m) === 'coop' ||
@@ -258,9 +263,14 @@ export default function CommitteeFixtureDetailPage() {
             home: m.home_sub_penalty ?? 0,
             away: m.away_sub_penalty ?? 0
           };
+          extraGoals[m.position] = {
+            home: m.home_extra_goals ?? 0,
+            away: m.away_extra_goals ?? 0,
+          };
         });
         setEditedScores(scores);
         setEditedSubPenalties(subPenalties);
+        setEditedExtraGoals(extraGoals);
       }
     } catch (error: any) {
       console.error('Error fetching fixture data:', error);
@@ -571,6 +581,8 @@ export default function CommitteeFixtureDetailPage() {
           away_goals: awayPlayers ? awayPlayers.reduce((s, g) => s + (Number(g) || 0), 0) : (entry?.away ?? m.away_goals ?? 0),
           home_sub_penalty: editedSubPenalties[m.position]?.home ?? m.home_sub_penalty ?? 0,
           away_sub_penalty: editedSubPenalties[m.position]?.away ?? m.away_sub_penalty ?? 0,
+          home_extra_goals: editedExtraGoals[m.position]?.home ?? m.home_extra_goals ?? 0,
+          away_extra_goals: editedExtraGoals[m.position]?.away ?? m.away_extra_goals ?? 0,
         };
       });
 
@@ -1547,7 +1559,15 @@ export default function CommitteeFixtureDetailPage() {
                 const homeGoalsVal = isEditMode ? (editedScores[matchup.position]?.home ?? 0) : (matchup.home_goals ?? 0);
                 const awayGoalsVal = isEditMode ? (editedScores[matchup.position]?.away ?? 0) : (matchup.away_goals ?? 0);
 
-                // Compute mode-level points using Triple Threat engine (handles Duo 2x1v1 aggregate goals)
+                // Compute mode-level points using Triple Threat engine (includes extra goals + sub penalties + Duo 2x1v1 aggregate)
+                const effMatchScores = getEffectiveMatchScores({
+                  home_goals: homeGoalsVal,
+                  away_goals: awayGoalsVal,
+                  home_extra_goals: isEditMode ? (editedExtraGoals[matchup.position]?.home ?? matchup.home_extra_goals ?? 0) : matchup.home_extra_goals,
+                  away_extra_goals: isEditMode ? (editedExtraGoals[matchup.position]?.away ?? matchup.away_extra_goals ?? 0) : matchup.away_extra_goals,
+                  home_sub_penalty: isEditMode ? (editedSubPenalties[matchup.position]?.home ?? matchup.home_sub_penalty ?? 0) : matchup.home_sub_penalty,
+                  away_sub_penalty: isEditMode ? (editedSubPenalties[matchup.position]?.away ?? matchup.away_sub_penalty ?? 0) : matchup.away_sub_penalty,
+                });
                 const ttComputed = isTT
                   ? calculateTripleThreatFixture(
                       matchups.map((m) => ({
@@ -1555,6 +1575,10 @@ export default function CommitteeFixtureDetailPage() {
                         mode: resolveTripleThreatMode(m),
                         home_goals: isEditMode ? (editedScores[m.position]?.home ?? 0) : m.home_goals,
                         away_goals: isEditMode ? (editedScores[m.position]?.away ?? 0) : m.away_goals,
+                        home_extra_goals: isEditMode ? (editedExtraGoals[m.position]?.home ?? m.home_extra_goals ?? 0) : m.home_extra_goals,
+                        away_extra_goals: isEditMode ? (editedExtraGoals[m.position]?.away ?? m.away_extra_goals ?? 0) : m.away_extra_goals,
+                        home_sub_penalty: isEditMode ? (editedSubPenalties[m.position]?.home ?? m.home_sub_penalty ?? 0) : m.home_sub_penalty,
+                        away_sub_penalty: isEditMode ? (editedSubPenalties[m.position]?.away ?? m.away_sub_penalty ?? 0) : m.away_sub_penalty,
                       }))
                     )
                   : null;
@@ -1743,11 +1767,68 @@ export default function CommitteeFixtureDetailPage() {
                       );
                     })()}
 
-                  {/* Sub Penalty Controls in Edit Mode */}
+                  {/* Extra Goals & Sub Penalty Controls in Edit Mode */}
                   {isEditMode && (
-                    <div className="mt-3 pt-3 border-t border-slate-200/50 flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <div className="mt-3 pt-3 border-t border-slate-200/50 space-y-2.5 text-xs">
+                      <div className="p-2.5 bg-amber-50/60 border border-amber-200/80 rounded-xl space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[10px] font-black uppercase tracking-wider text-amber-900">
+                            Extra / Fine Goals (Match W/D/L Only — Not Player Stats)
+                          </span>
+                          {effMatchScores.hasAdjustment && (
+                            <span className="text-[10px] font-mono font-bold text-slate-800">
+                              Effective Score: {effMatchScores.effectiveHome} - {effMatchScores.effectiveAway}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          {(['home', 'away'] as const).map((side) => {
+                            const sideLabel = side === 'home' ? fixture.home_team_name : fixture.away_team_name;
+                            const val = editedExtraGoals[matchup.position]?.[side] ?? (side === 'home' ? (matchup.home_extra_goals ?? 0) : (matchup.away_extra_goals ?? 0));
+                            return (
+                              <div key={`committee-extra-${matchup.position}-${side}`} className="flex items-center gap-2">
+                                <span className="text-[11px] font-semibold text-amber-900">{sideLabel} Extra:</span>
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditedExtraGoals(prev => ({
+                                      ...prev,
+                                      [matchup.position]: { ...prev[matchup.position], [side]: Math.max(0, (prev[matchup.position]?.[side] ?? val) - 1) }
+                                    }))}
+                                    className="w-6 h-6 rounded-md bg-white border border-amber-300 flex items-center justify-center font-bold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                                  >
+                                    -
+                                  </button>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    value={val}
+                                    onChange={(e) => setEditedExtraGoals(prev => ({
+                                      ...prev,
+                                      [matchup.position]: { ...prev[matchup.position], [side]: Math.max(0, parseInt(e.target.value) || 0) }
+                                    }))}
+                                    className="w-12 text-center font-bold bg-white border border-amber-300 rounded-md py-0.5 text-amber-950"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditedExtraGoals(prev => ({
+                                      ...prev,
+                                      [matchup.position]: { ...prev[matchup.position], [side]: (prev[matchup.position]?.[side] ?? val) + 1 }
+                                    }))}
+                                    className="w-6 h-6 rounded-md bg-white border border-amber-300 flex items-center justify-center font-bold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                                  >
+                                    +
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-3">
                       <div className="flex items-center gap-2">
-                        <span className="text-[11px] font-semibold text-slate-500">Home Sub Penalty:</span>
+                        <span className="text-[11px] font-semibold text-slate-500">Home Sub Penalty (to Away):</span>
                         <div className="flex items-center gap-1">
                           <button
                             type="button"
@@ -1783,7 +1864,7 @@ export default function CommitteeFixtureDetailPage() {
                       </div>
 
                       <div className="flex items-center gap-2">
-                        <span className="text-[11px] font-semibold text-slate-500">Away Sub Penalty:</span>
+                        <span className="text-[11px] font-semibold text-slate-500">Away Sub Penalty (to Home):</span>
                         <div className="flex items-center gap-1">
                           <button
                             type="button"
@@ -1817,12 +1898,23 @@ export default function CommitteeFixtureDetailPage() {
                           </button>
                         </div>
                       </div>
+                      </div>
                     </div>
                   )}
 
-                  {/* Sub Penalty Badges in View Mode */}
-                  {!isEditMode && ((matchup.home_sub_penalty || 0) > 0 || (matchup.away_sub_penalty || 0) > 0) && (
-                    <div className="mt-2 pt-2 border-t border-slate-100 flex flex-wrap gap-2 justify-center text-[10px]">
+                  {/* Extra Goals & Sub Penalty Badges in View Mode */}
+                  {!isEditMode && effMatchScores.hasAdjustment && (
+                    <div className="mt-2 pt-2 border-t border-slate-100 flex flex-wrap gap-2 justify-center items-center text-[10px]">
+                      {(matchup.home_extra_goals || 0) > 0 && (
+                        <span className="px-2 py-0.5 bg-amber-50 text-amber-800 border border-amber-200 rounded-full font-extrabold">
+                          +{matchup.home_extra_goals} Extra Goal{matchup.home_extra_goals === 1 ? '' : 's'} ({fixture.home_team_name})
+                        </span>
+                      )}
+                      {(matchup.away_extra_goals || 0) > 0 && (
+                        <span className="px-2 py-0.5 bg-amber-50 text-amber-800 border border-amber-200 rounded-full font-extrabold">
+                          +{matchup.away_extra_goals} Extra Goal{matchup.away_extra_goals === 1 ? '' : 's'} ({fixture.away_team_name})
+                        </span>
+                      )}
                       {(matchup.home_sub_penalty || 0) > 0 && (
                         <span className="px-2 py-0.5 bg-rose-50 text-rose-700 border border-rose-200 rounded-full font-extrabold">
                           +{matchup.home_sub_penalty} Sub Goal to {fixture.away_team_name}
@@ -1831,6 +1923,11 @@ export default function CommitteeFixtureDetailPage() {
                       {(matchup.away_sub_penalty || 0) > 0 && (
                         <span className="px-2 py-0.5 bg-rose-50 text-rose-700 border border-rose-200 rounded-full font-extrabold">
                           +{matchup.away_sub_penalty} Sub Goal to {fixture.home_team_name}
+                        </span>
+                      )}
+                      {matchup.home_goals !== null && matchup.away_goals !== null && (
+                        <span className="px-2 py-0.5 bg-slate-100 text-slate-800 border border-slate-200 rounded-full font-mono font-extrabold">
+                          Effective Match: {effMatchScores.effectiveHome} - {effMatchScores.effectiveAway}
                         </span>
                       )}
                     </div>

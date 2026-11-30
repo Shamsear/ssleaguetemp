@@ -7,6 +7,7 @@ import {
 } from '@/lib/utils/timezone';
 import { adminDb } from '@/lib/neon/admin-db-wrapper';
 import { syncPlayerStatsForSeason } from '@/lib/neon/sync-player-stats';
+import { resolveMotmUpdatePayload } from '@/lib/tournament/fixture-motm';
 
 // GET - Fetch a single fixture by ID
 export async function GET(
@@ -255,7 +256,11 @@ export async function PATCH(
 
     // Check result entry deadline
     const fixtures = await sql`
-      SELECT season_id, round_number, leg
+      SELECT season_id, round_number, leg,
+             motm_player_id as existing_motm_player_id,
+             motm_player_name as existing_motm_player_name,
+             COALESCE(home_penalty_goals, 0) as existing_home_penalty_goals,
+             COALESCE(away_penalty_goals, 0) as existing_away_penalty_goals
       FROM fixtures
       WHERE id = ${fixtureId}
       LIMIT 1
@@ -268,7 +273,15 @@ export async function PATCH(
       );
     }
 
-    const { season_id, round_number, leg } = fixtures[0];
+    const {
+      season_id,
+      round_number,
+      leg,
+      existing_motm_player_id,
+      existing_motm_player_name,
+      existing_home_penalty_goals,
+      existing_away_penalty_goals,
+    } = fixtures[0];
 
     // Get round deadlines
     const deadlines = await sql`
@@ -311,14 +324,28 @@ export async function PATCH(
       }
     }
 
+    const {
+      motm_player_id: nextMotmId,
+      motm_player_name: nextMotmName,
+    } = resolveMotmUpdatePayload({
+      motm_player_id,
+      motm_player_name,
+      existing_motm_player_id,
+      existing_motm_player_name,
+    });
+    const nextHomePenaltyGoals =
+      home_penalty_goals !== undefined ? (Number(home_penalty_goals) || 0) : (Number(existing_home_penalty_goals) || 0);
+    const nextAwayPenaltyGoals =
+      away_penalty_goals !== undefined ? (Number(away_penalty_goals) || 0) : (Number(existing_away_penalty_goals) || 0);
+
     // Update MOTM and penalty goals for fixture
     await sql`
       UPDATE fixtures
       SET 
-        motm_player_id = ${motm_player_id || null},
-        motm_player_name = ${motm_player_name || null},
-        home_penalty_goals = ${home_penalty_goals || 0},
-        away_penalty_goals = ${away_penalty_goals || 0},
+        motm_player_id = ${nextMotmId},
+        motm_player_name = ${nextMotmName},
+        home_penalty_goals = ${nextHomePenaltyGoals},
+        away_penalty_goals = ${nextAwayPenaltyGoals},
         updated_at = NOW()
       WHERE id = ${fixtureId}
     `;

@@ -32,10 +32,62 @@ export interface TripleThreatMatchInput {
   mode: TripleThreatMode;
   home_goals: number | null | undefined;
   away_goals: number | null | undefined;
+  home_extra_goals?: number | null;
+  away_extra_goals?: number | null;
+  home_sub_penalty?: number | null;
+  away_sub_penalty?: number | null;
   home_player_ids?: string[];
   home_player_names?: string[];
   away_player_ids?: string[];
   away_player_names?: string[];
+}
+
+export interface EffectiveMatchScores {
+  playedHome: number;
+  playedAway: number;
+  homeExtra: number;
+  awayExtra: number;
+  homeFromAwaySub: number;
+  awayFromHomeSub: number;
+  effectiveHome: number;
+  effectiveAway: number;
+  hasAdjustment: boolean;
+}
+
+/**
+ * Computes effective match goals for W/D/L and points without mutating played player goals.
+ * - `home_extra_goals` / `away_extra_goals` add directly to Home / Away respectively.
+ * - `home_sub_penalty` awards penalty goals to Away (when Home substitutes).
+ * - `away_sub_penalty` awards penalty goals to Home (when Away substitutes).
+ */
+export function getEffectiveMatchScores(match: {
+  home_goals?: number | null;
+  away_goals?: number | null;
+  home_extra_goals?: number | null;
+  away_extra_goals?: number | null;
+  home_sub_penalty?: number | null;
+  away_sub_penalty?: number | null;
+}): EffectiveMatchScores {
+  const playedHome = Math.max(0, Number(match?.home_goals ?? 0) || 0);
+  const playedAway = Math.max(0, Number(match?.away_goals ?? 0) || 0);
+  const homeExtra = Math.max(0, Number(match?.home_extra_goals ?? 0) || 0);
+  const awayExtra = Math.max(0, Number(match?.away_extra_goals ?? 0) || 0);
+  const awayFromHomeSub = Math.max(0, Number(match?.home_sub_penalty ?? 0) || 0);
+  const homeFromAwaySub = Math.max(0, Number(match?.away_sub_penalty ?? 0) || 0);
+  const effectiveHome = playedHome + homeExtra + homeFromAwaySub;
+  const effectiveAway = playedAway + awayExtra + awayFromHomeSub;
+
+  return {
+    playedHome,
+    playedAway,
+    homeExtra,
+    awayExtra,
+    homeFromAwaySub,
+    awayFromHomeSub,
+    effectiveHome,
+    effectiveAway,
+    hasAdjustment: homeExtra > 0 || awayExtra > 0 || homeFromAwaySub > 0 || awayFromHomeSub > 0,
+  };
 }
 
 export interface TripleThreatMatchResult {
@@ -43,6 +95,12 @@ export interface TripleThreatMatchResult {
   mode: TripleThreatMode;
   home_goals: number;
   away_goals: number;
+  played_home_goals?: number;
+  played_away_goals?: number;
+  home_extra_goals?: number;
+  away_extra_goals?: number;
+  home_sub_penalty?: number;
+  away_sub_penalty?: number;
   home_points: number; // 3, 1, or 0 (awarded once per mode — 0 on secondary Duo leg)
   away_points: number; // 3, 1, or 0 (awarded once per mode — 0 on secondary Duo leg)
   home_bonus?: number; // 1 if clean sweep, else 0
@@ -55,6 +113,12 @@ export interface TripleThreatModeSummary {
   played: boolean;
   home_goals: number;
   away_goals: number;
+  played_home_goals?: number;
+  played_away_goals?: number;
+  home_extra_goals?: number;
+  away_extra_goals?: number;
+  home_sub_penalty?: number;
+  away_sub_penalty?: number;
   home_points: number;
   away_points: number;
   outcome: 'home_win' | 'away_win' | 'draw' | 'pending';
@@ -414,8 +478,27 @@ export function calculateTripleThreatFixture(
   for (const mode of modes) {
     const bucket = modeBuckets[mode];
     const allPlayed = bucket.length > 0 && bucket.every(isScored);
-    const homeGoals = bucket.reduce((sum, m) => sum + (isScored(m) ? Number(m.home_goals) : 0), 0);
-    const awayGoals = bucket.reduce((sum, m) => sum + (isScored(m) ? Number(m.away_goals) : 0), 0);
+    let playedHomeGoals = 0;
+    let playedAwayGoals = 0;
+    let homeGoals = 0;
+    let awayGoals = 0;
+    let extraHomeGoals = 0;
+    let extraAwayGoals = 0;
+    let homeSubPenalty = 0;
+    let awaySubPenalty = 0;
+
+    for (const m of bucket) {
+      if (!isScored(m)) continue;
+      const eff = getEffectiveMatchScores(m);
+      playedHomeGoals += eff.playedHome;
+      playedAwayGoals += eff.playedAway;
+      homeGoals += eff.effectiveHome;
+      awayGoals += eff.effectiveAway;
+      extraHomeGoals += eff.homeExtra;
+      extraAwayGoals += eff.awayExtra;
+      homeSubPenalty += eff.awayFromHomeSub;
+      awaySubPenalty += eff.homeFromAwaySub;
+    }
 
     let hp = 0;
     let ap = 0;
@@ -447,6 +530,12 @@ export function calculateTripleThreatFixture(
       played: allPlayed,
       home_goals: homeGoals,
       away_goals: awayGoals,
+      played_home_goals: playedHomeGoals,
+      played_away_goals: playedAwayGoals,
+      home_extra_goals: extraHomeGoals,
+      away_extra_goals: extraAwayGoals,
+      home_sub_penalty: homeSubPenalty,
+      away_sub_penalty: awaySubPenalty,
       home_points: hp,
       away_points: ap,
       outcome,
@@ -468,8 +557,9 @@ export function calculateTripleThreatFixture(
       position: match.position ?? idx + 1,
       home_player_ids: match.home_player_ids,
     });
-    const hg = Number(match.home_goals ?? 0);
-    const ag = Number(match.away_goals ?? 0);
+    const eff = getEffectiveMatchScores(match);
+    const hg = eff.effectiveHome;
+    const ag = eff.effectiveAway;
     const outcome: 'home_win' | 'away_win' | 'draw' =
       hg > ag ? 'home_win' : ag > hg ? 'away_win' : 'draw';
 
@@ -482,6 +572,12 @@ export function calculateTripleThreatFixture(
       mode,
       home_goals: hg,
       away_goals: ag,
+      played_home_goals: eff.playedHome,
+      played_away_goals: eff.playedAway,
+      home_extra_goals: eff.homeExtra,
+      away_extra_goals: eff.awayExtra,
+      home_sub_penalty: eff.awayFromHomeSub,
+      away_sub_penalty: eff.homeFromAwaySub,
       home_points: isPrimaryForMode ? summary.home_points : 0,
       away_points: isPrimaryForMode ? summary.away_points : 0,
       home_bonus: homeBonus,
@@ -593,6 +689,8 @@ export function normalizeResultGoals(result: any): {
   away_goals: number;
   home_player_goals: number[] | null;
   away_player_goals: number[] | null;
+  home_extra_goals?: number;
+  away_extra_goals?: number;
 } {
   const hasHomeArray = Array.isArray(result?.home_player_goals) && result.home_player_goals.length > 0;
   const hasAwayArray = Array.isArray(result?.away_player_goals) && result.away_player_goals.length > 0;
@@ -611,7 +709,18 @@ export function normalizeResultGoals(result: any): {
     ? away_player_goals.reduce((sum: number, g: number) => sum + g, 0)
     : Math.max(0, Number(result?.away_goals ?? 0) || 0);
 
-  return { home_goals, away_goals, home_player_goals, away_player_goals };
+  return {
+    home_goals,
+    away_goals,
+    home_player_goals,
+    away_player_goals,
+    ...(result?.home_extra_goals !== undefined
+      ? { home_extra_goals: Math.max(0, Number(result.home_extra_goals) || 0) }
+      : {}),
+    ...(result?.away_extra_goals !== undefined
+      ? { away_extra_goals: Math.max(0, Number(result.away_extra_goals) || 0) }
+      : {}),
+  };
 }
 
 /**
@@ -754,6 +863,10 @@ export interface TripleThreatCopyMatchupInput {
   away_player_names?: string[];
   home_goals?: number | null;
   away_goals?: number | null;
+  home_extra_goals?: number | null;
+  away_extra_goals?: number | null;
+  home_sub_penalty?: number | null;
+  away_sub_penalty?: number | null;
   home_player_goals?: number[] | null;
   away_player_goals?: number[] | null;
 }
@@ -809,6 +922,24 @@ function formatGoalParen(goals: number | null | undefined, scored: boolean): str
   return scored ? `(${Number(goals ?? 0)})` : '()';
 }
 
+function formatMatchAdjustmentNote(
+  match: TripleThreatCopyMatchupInput | null | undefined,
+  homeTeam: string,
+  awayTeam: string,
+  scored: boolean
+): string | null {
+  if (!scored || !match) return null;
+  const eff = getEffectiveMatchScores(match);
+  if (!eff.hasAdjustment) return null;
+
+  const parts: string[] = [];
+  if (eff.homeExtra > 0) parts.push(`+${eff.homeExtra} Extra (${homeTeam})`);
+  if (eff.awayExtra > 0) parts.push(`+${eff.awayExtra} Extra (${awayTeam})`);
+  if (eff.awayFromHomeSub > 0) parts.push(`+${eff.awayFromHomeSub} Sub -> ${awayTeam}`);
+  if (eff.homeFromAwaySub > 0) parts.push(`+${eff.homeFromAwaySub} Sub -> ${homeTeam}`);
+  return `   ⚡ ${parts.join(' • ')} (Match: ${eff.effectiveHome}–${eff.effectiveAway})`;
+}
+
 /**
  * Formats a Triple Threat fixture + matchups into the compact WhatsApp copy / share template.
  */
@@ -858,6 +989,10 @@ export function formatTripleThreatFixtureCopy(params: {
       mode: resolveTripleThreatMode(m),
       home_goals: m.home_goals,
       away_goals: m.away_goals,
+      home_extra_goals: m.home_extra_goals,
+      away_extra_goals: m.away_extra_goals,
+      home_sub_penalty: m.home_sub_penalty,
+      away_sub_penalty: m.away_sub_penalty,
     }))
   );
 
@@ -880,12 +1015,14 @@ export function formatTripleThreatFixtureCopy(params: {
       )
     : 'TBD';
   const coopMinutes = resolveValidDuration(coopMatch?.match_duration, 8);
+  const coopAdjNote = formatMatchAdjustmentNote(coopMatch, homeTeam, awayTeam, coopScored);
   const coopSection = [
     `⚔️ *CO-OP (2v2)* • ${coopMinutes}m`,
     '',
     `${coopHome} ${formatGoalParen(coopMatch?.home_goals, coopScored)}`,
     'vs',
     `${coopAway} ${formatGoalParen(coopMatch?.away_goals, coopScored)}`,
+    ...(coopAdjNote ? [coopAdjNote] : []),
   ].join('\n');
 
   // DUO (2 × 1v1 or legacy 2v2 fallback)
@@ -920,12 +1057,14 @@ export function formatTripleThreatFixtureCopy(params: {
       dScored
     );
     const duoMins = resolveValidDuration(soloDuo?.match_duration, 6);
+    const duoAdjNote = formatMatchAdjustmentNote(soloDuo, homeTeam, awayTeam, dScored);
     duoSection = [
       `⚔️ *DUO (2v2)* • ${duoMins}m`,
       '',
       `${dHome} ${formatGoalParen(soloDuo?.home_goals, dScored)}`,
       'vs',
       `${dAway} ${formatGoalParen(soloDuo?.away_goals, dScored)}`,
+      ...(duoAdjNote ? [duoAdjNote] : []),
     ].join('\n');
   } else {
     const duoSlots = [0, 1].map((idx) => duoMatches[idx]);
@@ -933,7 +1072,7 @@ export function formatTripleThreatFixtureCopy(params: {
       duoDurations.length >= 2 && duoDurations.every((d) => d === duoDurations[0]);
     const duoHeaderTag = duoDursEqual ? ` • ${duoDurations[0]}m` : '';
 
-    const duoLines = duoSlots.map((dm, idx) => {
+    const duoLines = duoSlots.flatMap((dm, idx) => {
       const dScored = isScoredMatchup(dm);
       const dHome = dm
         ? formatTripleThreatSideDisplay(
@@ -955,7 +1094,9 @@ export function formatTripleThreatFixtureCopy(params: {
         !duoDursEqual && dm && Number.isFinite(Number(dm.match_duration)) && Number(dm.match_duration) > 0
           ? ` · ${Number(dm.match_duration)}m`
           : '';
-      return `${idx + 1}. ${dHome} ${formatGoalParen(dm?.home_goals, dScored)} vs ${dAway} ${formatGoalParen(dm?.away_goals, dScored)}${perLineDur}`;
+      const legLine = `${idx + 1}. ${dHome} ${formatGoalParen(dm?.home_goals, dScored)} vs ${dAway} ${formatGoalParen(dm?.away_goals, dScored)}${perLineDur}`;
+      const legAdjNote = formatMatchAdjustmentNote(dm, homeTeam, awayTeam, dScored);
+      return legAdjNote ? [legLine, legAdjNote] : [legLine];
     });
 
     const duoTotalStr = ttRes.modeResults.duo.played
@@ -990,10 +1131,12 @@ export function formatTripleThreatFixtureCopy(params: {
       )
     : 'TBD';
   const soloDisplayMin = resolveValidDuration(soloMatch?.match_duration, 6);
+  const soloAdjNote = formatMatchAdjustmentNote(soloMatch, homeTeam, awayTeam, soloScored);
   const soloSection = [
     `⚔️ *SOLO (1v1)* • ${soloDisplayMin}m`,
     '',
     `${soloHome} ${formatGoalParen(soloMatch?.home_goals, soloScored)} vs ${soloAway} ${formatGoalParen(soloMatch?.away_goals, soloScored)}`,
+    ...(soloAdjNote ? [soloAdjNote] : []),
   ].join('\n');
 
   // Final Points, Bonus & Winner
