@@ -361,10 +361,38 @@ export async function PATCH(
       const hasAwaySubPenalty = matchup.away_sub_penalty !== undefined;
       const hasHomeExtraGoals = matchup.home_extra_goals !== undefined;
       const hasAwayExtraGoals = matchup.away_extra_goals !== undefined;
+      const hasHomePlayerId = typeof matchup.home_player_id === 'string' && matchup.home_player_id.trim().length > 0;
+      const hasHomePlayerName = typeof matchup.home_player_name === 'string' && matchup.home_player_name.trim().length > 0;
+      const hasHomePlayerIds = Array.isArray(matchup.home_player_ids) && matchup.home_player_ids.length > 0;
+      const hasHomePlayerNames = Array.isArray(matchup.home_player_names) && matchup.home_player_names.length > 0;
+      const hasAwayPlayerId = typeof matchup.away_player_id === 'string' && matchup.away_player_id.trim().length > 0;
+      const hasAwayPlayerName = typeof matchup.away_player_name === 'string' && matchup.away_player_name.trim().length > 0;
+      const hasAwayPlayerIds = Array.isArray(matchup.away_player_ids) && matchup.away_player_ids.length > 0;
+      const hasAwayPlayerNames = Array.isArray(matchup.away_player_names) && matchup.away_player_names.length > 0;
+      const hasHomeOrigId = matchup.home_original_player_id !== undefined;
+      const hasHomeOrigName = matchup.home_original_player_name !== undefined;
+      const hasHomeSubstituted = typeof matchup.home_substituted === 'boolean';
+      const hasAwayOrigId = matchup.away_original_player_id !== undefined;
+      const hasAwayOrigName = matchup.away_original_player_name !== undefined;
+      const hasAwaySubstituted = typeof matchup.away_substituted === 'boolean';
 
       await sql`
         UPDATE matchups
         SET 
+          home_player_id = ${hasHomePlayerId ? matchup.home_player_id : sql`home_player_id`},
+          home_player_name = ${hasHomePlayerName ? matchup.home_player_name : sql`home_player_name`},
+          home_player_ids = ${hasHomePlayerIds ? matchup.home_player_ids : sql`home_player_ids`},
+          home_player_names = ${hasHomePlayerNames ? matchup.home_player_names : sql`home_player_names`},
+          away_player_id = ${hasAwayPlayerId ? matchup.away_player_id : sql`away_player_id`},
+          away_player_name = ${hasAwayPlayerName ? matchup.away_player_name : sql`away_player_name`},
+          away_player_ids = ${hasAwayPlayerIds ? matchup.away_player_ids : sql`away_player_ids`},
+          away_player_names = ${hasAwayPlayerNames ? matchup.away_player_names : sql`away_player_names`},
+          home_original_player_id = ${hasHomeOrigId ? (matchup.home_original_player_id || null) : sql`home_original_player_id`},
+          home_original_player_name = ${hasHomeOrigName ? (matchup.home_original_player_name || null) : sql`home_original_player_name`},
+          home_substituted = ${hasHomeSubstituted ? matchup.home_substituted : sql`home_substituted`},
+          away_original_player_id = ${hasAwayOrigId ? (matchup.away_original_player_id || null) : sql`away_original_player_id`},
+          away_original_player_name = ${hasAwayOrigName ? (matchup.away_original_player_name || null) : sql`away_original_player_name`},
+          away_substituted = ${hasAwaySubstituted ? matchup.away_substituted : sql`away_substituted`},
           home_goals = ${matchup.home_goals},
           away_goals = ${matchup.away_goals},
           home_player_goals = ${matchup.home_player_goals},
@@ -507,7 +535,7 @@ export async function PATCH(
     let finalMotmPlayerName: string | null = motm_player_name !== undefined ? (motm_player_name || null) : (fixture.motm_player_name || null);
 
     if (finalMotmPlayerId) {
-      const checkSources = [...normalizedMatchups, ...updatedMatchupsRes, ...oldMatchups];
+      const checkSources = updatedMatchupsRes.length > 0 ? updatedMatchupsRes : normalizedMatchups;
       const motmStillInMatch = checkSources.some((m: any) => {
         const hIds: string[] = Array.isArray(m.home_player_ids) ? m.home_player_ids.map(String) : [];
         const aIds: string[] = Array.isArray(m.away_player_ids) ? m.away_player_ids.map(String) : [];

@@ -13,6 +13,7 @@ import PromptModal from '@/components/modals/PromptModal';
 import FixtureShareButton from '@/components/FixtureShareButton';
 import CommitteeMatchupCreator from '@/components/CommitteeMatchupCreator';
 import TripleThreatLineupSubmission from '@/components/TripleThreatLineupSubmission';
+import FixtureSubstitutionModal from '@/components/FixtureSubstitutionModal';
 import { fetchWithTokenRefresh } from '@/lib/token-refresh';
 import AuthGuard from '@/components/auth/AuthGuard';
 import {
@@ -23,6 +24,10 @@ import {
   getTripleThreatModeDisplay,
   resolveTripleThreatMode,
 } from '@/lib/tournament/triple-threat-engine';
+import {
+  buildSubstitutedMatchups,
+  SubstitutionPlayerInfo,
+} from '@/lib/tournament/fixture-substitution';
 import { formatFixtureShareText } from '@/lib/tournament/fixture-share';
 
 interface Matchup {
@@ -40,6 +45,10 @@ interface Matchup {
   away_extra_goals?: number;
   home_substituted?: boolean;
   away_substituted?: boolean;
+  home_original_player_id?: string;
+  home_original_player_name?: string;
+  away_original_player_id?: string;
+  away_original_player_name?: string;
   match_mode?: 'coop' | 'duo' | 'single' | 'individual' | string;
   home_player_ids?: string[];
   home_player_names?: string[];
@@ -127,6 +136,12 @@ export default function CommitteeFixtureDetailPage() {
   const [isGeneratingRoundRobin, setIsGeneratingRoundRobin] = useState(false);
   const [knockoutFormat, setKnockoutFormat] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<'fixture' | 'home' | 'away' | null>(null);
+  const [homeSquadPlayers, setHomeSquadPlayers] = useState<SubstitutionPlayerInfo[]>([]);
+  const [awaySquadPlayers, setAwaySquadPlayers] = useState<SubstitutionPlayerInfo[]>([]);
+  const [isSubModalOpen, setIsSubModalOpen] = useState(false);
+  const [subMatchupIndex, setSubMatchupIndex] = useState<number | null>(null);
+  const [subSide, setSubSide] = useState<'home' | 'away' | null>(null);
+  const [isSubSaving, setIsSubSaving] = useState(false);
 
   // Modal system
   const {
@@ -151,7 +166,7 @@ export default function CommitteeFixtureDetailPage() {
 
   // Keep matchups synced when teams or another tab create/update matchups
   useEffect(() => {
-    if (!fixtureId || user?.role !== 'committee_admin' || isEditMode || isSaving || isSavingTTDuo) {
+    if (!fixtureId || user?.role !== 'committee_admin' || isEditMode || isSaving || isSavingTTDuo || isSubModalOpen || isSubSaving) {
       return;
     }
 
@@ -181,7 +196,7 @@ export default function CommitteeFixtureDetailPage() {
       clearInterval(intervalId);
       window.removeEventListener('focus', handleFocus);
     };
-  }, [fixtureId, user?.role, isEditMode, isSaving, isSavingTTDuo]);
+  }, [fixtureId, user?.role, isEditMode, isSaving, isSavingTTDuo, isSubModalOpen, isSubSaving]);
 
   const fetchFixtureData = async (silent = false) => {
     if (!silent) setIsLoading(true);
@@ -200,21 +215,51 @@ export default function CommitteeFixtureDetailPage() {
         setHomePenaltyGoals(fixtureData.fixture.home_penalty_goals || 0);
         setAwayPenaltyGoals(fixtureData.fixture.away_penalty_goals || 0);
 
-        // Fetch lineups for both teams
+        // Fetch lineups and full squad players for both teams
+        const mapSquadPlayers = (rawList: any[]): SubstitutionPlayerInfo[] =>
+          (Array.isArray(rawList) ? rawList : [])
+            .map((p: any) => ({
+              player_id: String(p?.player_id || p?.id || '').trim(),
+              player_name: String(p?.name || p?.player_name || p?.player_id || '').trim(),
+              category: p?.category || 'realplayer',
+              photo_url: p?.photo_url || p?.photoUrl || p?.photo || null,
+              photo_position_x_circle: p?.photo_position_x_circle ?? null,
+              photo_position_y_circle: p?.photo_position_y_circle ?? null,
+              photo_scale_circle: p?.photo_scale_circle ?? null,
+            }))
+            .filter((p) => Boolean(p.player_id));
+
+        const fMeta = fixtureData.fixture;
         try {
-          const lineupsRes = await fetchWithTokenRefresh(`/api/lineups?fixture_id=${fixtureId}`, {
-            cache: 'no-store',
-          });
+          const [lineupsRes, hSquadRes, aSquadRes] = await Promise.all([
+            fetchWithTokenRefresh(`/api/lineups?fixture_id=${fixtureId}`, { cache: 'no-store' }),
+            fMeta.home_team_id && fMeta.season_id
+              ? fetchWithTokenRefresh(`/api/team/${fMeta.home_team_id}/players?seasonId=${fMeta.season_id}`, { cache: 'no-store' })
+              : Promise.resolve(null),
+            fMeta.away_team_id && fMeta.season_id
+              ? fetchWithTokenRefresh(`/api/team/${fMeta.away_team_id}/players?seasonId=${fMeta.season_id}`, { cache: 'no-store' })
+              : Promise.resolve(null),
+          ]);
+
           if (lineupsRes.ok) {
             const lineupsData = await lineupsRes.json();
             const allL = Array.isArray(lineupsData.lineups) ? lineupsData.lineups : [];
-            const hL = allL.find((l: any) => l.team_id === fixtureData.fixture.home_team_id);
-            const aL = allL.find((l: any) => l.team_id === fixtureData.fixture.away_team_id);
+            const hL = allL.find((l: any) => l.team_id === fMeta.home_team_id);
+            const aL = allL.find((l: any) => l.team_id === fMeta.away_team_id);
             setHomeLineup(hL || null);
             setAwayLineup(aL || null);
           }
+
+          if (hSquadRes && hSquadRes.ok) {
+            const hJson = await hSquadRes.json();
+            setHomeSquadPlayers(mapSquadPlayers(hJson.realplayers || hJson.data || []));
+          }
+          if (aSquadRes && aSquadRes.ok) {
+            const aJson = await aSquadRes.json();
+            setAwaySquadPlayers(mapSquadPlayers(aJson.realplayers || aJson.data || []));
+          }
         } catch (lErr) {
-          console.warn('Error fetching lineups for fixture:', lErr);
+          console.warn('Error fetching lineups/squads for fixture:', lErr);
         }
       }
 
@@ -561,7 +606,7 @@ export default function CommitteeFixtureDetailPage() {
         }
       }
 
-      // Prepare edited matchups with scores, Co-op per-player goals, and sub penalties
+      // Prepare edited matchups with scores, player assignments/substitutions, Co-op per-player goals, and sub penalties
       const editedMatchups = matchups.map(m => {
         const entry = editedScores[m.position];
         const homePlayers = entry?.homePlayers;
@@ -573,7 +618,15 @@ export default function CommitteeFixtureDetailPage() {
           away_player_id: m.away_player_id,
           away_player_name: m.away_player_name,
           ...(m.home_player_ids ? { home_player_ids: m.home_player_ids } : {}),
+          ...(m.home_player_names ? { home_player_names: m.home_player_names } : {}),
           ...(m.away_player_ids ? { away_player_ids: m.away_player_ids } : {}),
+          ...(m.away_player_names ? { away_player_names: m.away_player_names } : {}),
+          ...(m.home_original_player_id !== undefined ? { home_original_player_id: m.home_original_player_id } : {}),
+          ...(m.home_original_player_name !== undefined ? { home_original_player_name: m.home_original_player_name } : {}),
+          ...(typeof m.home_substituted === 'boolean' ? { home_substituted: m.home_substituted } : {}),
+          ...(m.away_original_player_id !== undefined ? { away_original_player_id: m.away_original_player_id } : {}),
+          ...(m.away_original_player_name !== undefined ? { away_original_player_name: m.away_original_player_name } : {}),
+          ...(typeof m.away_substituted === 'boolean' ? { away_substituted: m.away_substituted } : {}),
           ...(m.match_mode ? { match_mode: m.match_mode } : {}),
           ...(homePlayers ? { home_player_goals: homePlayers } : {}),
           ...(awayPlayers ? { away_player_goals: awayPlayers } : {}),
@@ -626,6 +679,97 @@ export default function CommitteeFixtureDetailPage() {
       });
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handleCommitteeSubstitution = async (payload: {
+    slotIndex: number;
+    newPlayer: SubstitutionPlayerInfo;
+    penaltyGoals: number;
+  }) => {
+    if (!fixture || subMatchupIndex === null || !subSide) return;
+
+    const { nextMatchups, totalPenalty } = buildSubstitutedMatchups({
+      matchups,
+      matchupIndex: subMatchupIndex,
+      side: subSide,
+      slotIndex: payload.slotIndex,
+      newPlayer: payload.newPlayer,
+      penaltyGoals: payload.penaltyGoals,
+    });
+    const updatedTarget = nextMatchups[subMatchupIndex];
+
+    setIsSubSaving(true);
+    try {
+      const response = await fetchWithTokenRefresh(`/api/fixtures/${fixtureId}/matchups`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          matchups: nextMatchups,
+          is_substitution: true,
+        }),
+      });
+      const resJson = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(resJson.error || 'Failed to substitute player');
+      }
+
+      setMatchups(nextMatchups);
+      if (updatedTarget) {
+        setEditedSubPenalties((prev) => ({
+          ...prev,
+          [updatedTarget.position]: {
+            home: prev[updatedTarget.position]?.home ?? updatedTarget.home_sub_penalty ?? 0,
+            away: prev[updatedTarget.position]?.away ?? updatedTarget.away_sub_penalty ?? 0,
+            [subSide]: totalPenalty,
+          },
+        }));
+      }
+
+      // If fixture is already finalized with scores, immediately re-sync fixture totals, teamstats & realplayerstats
+      const allScoresPresent = nextMatchups.every(
+        (m) => m.home_goals !== null && m.home_goals !== undefined && m.away_goals !== null && m.away_goals !== undefined
+      );
+      if (fixture.status === 'completed' && allScoresPresent) {
+        const syncRes = await fetchWithTokenRefresh(`/api/fixtures/${fixtureId}/edit-result`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            matchups: nextMatchups,
+            motm_player_id: fixture.motm_player_id ?? null,
+            motm_player_name: fixture.motm_player_name ?? null,
+            home_penalty_goals: fixture.home_penalty_goals || 0,
+            away_penalty_goals: fixture.away_penalty_goals || 0,
+            edited_by: user?.uid,
+            edited_by_name: (user as any)?.displayName || user?.email || 'Committee Admin',
+            edit_reason: `Player substitution (${payload.newPlayer.player_name})`,
+          }),
+        });
+        if (!syncRes.ok) {
+          const syncErr = await syncRes.json().catch(() => ({}));
+          throw new Error(syncErr.error || 'Substitution saved, but failed to recalculate fixture stats');
+        }
+        await fetchFixtureData(true);
+      }
+
+      setIsSubModalOpen(false);
+      setSubMatchupIndex(null);
+      setSubSide(null);
+
+      showAlert({
+        type: 'success',
+        title: 'Substitution Complete',
+        message: `${payload.newPlayer.player_name} substituted in successfully!\n+${totalPenalty} penalty goals awarded to opponent.`,
+      });
+    } catch (error: any) {
+      console.error('Error substituting player:', error);
+      showAlert({
+        type: 'error',
+        title: 'Substitution Failed',
+        message: error?.message || 'Failed to substitute player',
+      });
+    } finally {
+      setIsSubSaving(false);
     }
   };
 
@@ -1539,7 +1683,7 @@ export default function CommitteeFixtureDetailPage() {
             )}
 
             <div className="space-y-3">
-              {matchups.map((matchup) => {
+              {matchups.map((matchup, idx) => {
                 const motmId = fixture?.motm_player_id;
                 const isHomeMotm = (motmId && (matchup.home_player_id === motmId || matchup.home_player_ids?.includes(motmId))) || 
                                    (displayMotmName && (matchup.home_player_name.trim().toLowerCase() === displayMotmName.trim().toLowerCase() || matchup.home_player_names?.some(n => n.trim().toLowerCase() === displayMotmName.trim().toLowerCase())));
@@ -1592,20 +1736,57 @@ export default function CommitteeFixtureDetailPage() {
                       ? 'bg-amber-50/40 border-2 border-amber-300 shadow-xs' 
                       : 'bg-slate-50/60 border border-slate-100 hover:bg-slate-50'
                   }`}>
-                    {isTT && modeDisplay && (
+                    {(isEditMode || fixture.status !== 'completed' || (isTT && modeDisplay)) && (
                       <div className="flex items-center justify-between mb-3 pb-2 border-b border-slate-200/50 gap-2 flex-wrap">
-                        <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg text-[10px] font-black uppercase font-mono border ${modeDisplay.badgeClass}`}>
-                          <span>{modeDisplay.icon}</span>
-                          <span>{modeDisplay.longTitle}</span>
-                        </span>
-                        {modeHomePts !== null && (
-                          <span className="text-[10px] font-mono font-bold text-slate-500">
-                            {modeDisplay.mode === 'duo' && modeDisplay.isSubMatch && modeSummary
-                              ? `Duo Aggregate (${modeSummary.home_goals}-${modeSummary.away_goals}): `
-                              : 'Points Awarded: '}
-                            <span className="text-slate-800 font-extrabold">{modeHomePts} pts</span> - <span className="text-slate-800 font-extrabold">{modeAwayPts} pts</span>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-lg text-[10px] font-black uppercase font-mono bg-slate-800 text-white">
+                            Match #{matchup.position}
                           </span>
-                        )}
+                          {isTT && modeDisplay && (
+                            <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg text-[10px] font-black uppercase font-mono border ${modeDisplay.badgeClass}`}>
+                              <span>{modeDisplay.icon}</span>
+                              <span>{modeDisplay.longTitle}</span>
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 flex-wrap ml-auto">
+                          {isTT && modeDisplay && modeHomePts !== null && (
+                            <span className="text-[10px] font-mono font-bold text-slate-500">
+                              {modeDisplay.mode === 'duo' && modeDisplay.isSubMatch && modeSummary
+                                ? `Duo Aggregate (${modeSummary.home_goals}-${modeSummary.away_goals}): `
+                                : 'Points Awarded: '}
+                              <span className="text-slate-800 font-extrabold">{modeHomePts} pts</span> - <span className="text-slate-800 font-extrabold">{modeAwayPts} pts</span>
+                            </span>
+                          )}
+                          {(isEditMode || fixture.status !== 'completed') && (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSubMatchupIndex(idx);
+                                  setSubSide('home');
+                                  setIsSubModalOpen(true);
+                                }}
+                                className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-white text-[10px] font-mono font-bold uppercase tracking-wider rounded-lg transition-all shadow-xs cursor-pointer"
+                                title={`Substitute ${fixture.home_team_name} Player`}
+                              >
+                                🔁 Sub H
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSubMatchupIndex(idx);
+                                  setSubSide('away');
+                                  setIsSubModalOpen(true);
+                                }}
+                                className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-white text-[10px] font-mono font-bold uppercase tracking-wider rounded-lg transition-all shadow-xs cursor-pointer"
+                                title={`Substitute ${fixture.away_team_name} Player`}
+                              >
+                                🔁 Sub A
+                              </button>
+                            </div>
+                          )}
+                        </div>
                       </div>
                     )}
                     {(() => {
@@ -1902,9 +2083,19 @@ export default function CommitteeFixtureDetailPage() {
                     </div>
                   )}
 
-                  {/* Extra Goals & Sub Penalty Badges in View Mode */}
-                  {!isEditMode && effMatchScores.hasAdjustment && (
+                  {/* Extra Goals & Substitution / Penalty Badges in View Mode */}
+                  {!isEditMode && (effMatchScores.hasAdjustment || matchup.home_substituted || matchup.away_substituted) && (
                     <div className="mt-2 pt-2 border-t border-slate-100 flex flex-wrap gap-2 justify-center items-center text-[10px]">
+                      {matchup.home_substituted && (
+                        <span className="px-2 py-0.5 bg-rose-50 text-rose-700 border border-rose-200 rounded-full font-extrabold">
+                          🔁 Home Sub{matchup.home_original_player_name ? `: ${matchup.home_original_player_name} → ${matchup.home_player_name}` : ''}
+                        </span>
+                      )}
+                      {matchup.away_substituted && (
+                        <span className="px-2 py-0.5 bg-rose-50 text-rose-700 border border-rose-200 rounded-full font-extrabold">
+                          🔁 Away Sub{matchup.away_original_player_name ? `: ${matchup.away_original_player_name} → ${matchup.away_player_name}` : ''}
+                        </span>
+                      )}
                       {(matchup.home_extra_goals || 0) > 0 && (
                         <span className="px-2 py-0.5 bg-amber-50 text-amber-800 border border-amber-200 rounded-full font-extrabold">
                           +{matchup.home_extra_goals} Extra Goal{matchup.home_extra_goals === 1 ? '' : 's'} ({fixture.home_team_name})
@@ -2251,6 +2442,24 @@ export default function CommitteeFixtureDetailPage() {
           </div>
         </div>
       )}
+
+      {/* Substitution Modal */}
+      <FixtureSubstitutionModal
+        isOpen={isSubModalOpen}
+        matchups={matchups}
+        matchupIndex={subMatchupIndex}
+        side={subSide}
+        teamName={subSide === 'home' ? fixture.home_team_name : fixture.away_team_name}
+        squadPlayers={subSide === 'home' ? homeSquadPlayers : awaySquadPlayers}
+        isTripleThreat={isTripleThreat}
+        isSaving={isSubSaving}
+        onClose={() => {
+          setIsSubModalOpen(false);
+          setSubMatchupIndex(null);
+          setSubSide(null);
+        }}
+        onConfirm={handleCommitteeSubstitution}
+      />
 
       {/* Alert, Confirm, and Prompt Modals */}
       <AlertModal

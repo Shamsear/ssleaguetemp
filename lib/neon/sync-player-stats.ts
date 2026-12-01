@@ -256,13 +256,13 @@ export async function syncPlayerStatsForSeason(
     let draws = 0;
     let losses = 0;
     let cleanSheets = 0;
-    let motmAwards = 0;
+    const motmFixtures = new Set<string>();
 
     for (const match of pData.matches) {
       goalsScored += match.goalsScored;
       goalsConceded += match.goalsConceded;
       if (match.goalsConceded === 0) cleanSheets++;
-      if (match.isMotm) motmAwards++;
+      if (match.isMotm) motmFixtures.add(match.fixtureId);
 
       const teamGD = match.teamGoalsScored - match.teamGoalsConceded;
       const res: 'win' | 'draw' | 'loss' = teamGD > 0 ? 'win' : teamGD === 0 ? 'draw' : 'loss';
@@ -296,7 +296,7 @@ export async function syncPlayerStatsForSeason(
       draws,
       losses,
       cleanSheets,
-      motmAwards,
+      motmAwards: motmFixtures.size,
       processedFixtures: pData.processedFixtures,
     });
   }

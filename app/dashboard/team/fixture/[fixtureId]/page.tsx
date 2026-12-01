@@ -20,6 +20,7 @@ import AuthGuard from '@/components/auth/AuthGuard';
 import EditMatchupsSection from '@/components/EditMatchupsSection';
 import SearchablePlayerSelect from '@/components/SearchablePlayerSelect';
 import PlayerPhoto from '@/components/PlayerPhoto';
+import FixtureSubstitutionModal from '@/components/FixtureSubstitutionModal';
 import { extractISTDateString, computeISTResultDeadline } from '@/lib/utils/timezone';
 import {
   calculateTripleThreatFixture,
@@ -39,6 +40,12 @@ import {
   resolveMotmPlayerName,
 } from '@/lib/tournament/fixture-motm';
 import { resolveTeamFixtureActionPermissions } from '@/lib/tournament/fixture-permissions';
+import {
+  buildSubstitutedMatchups,
+  getSubstitutionCategoryBadgeClass,
+  getSubstitutionCategoryPriority,
+  SubstitutionPlayerInfo,
+} from '@/lib/tournament/fixture-substitution';
 
 const parseResponseJsonSafe = async (res: Response): Promise<Record<string, any>> => {
   const raw = await res.text();
@@ -60,37 +67,9 @@ const isRealSubmittedLineup = (lineupData: any, isTripleThreatMode: boolean): bo
   return Array.isArray(l.starting_xi) && l.starting_xi.length > 0;
 };
 
-const getCategoryPriority = (category?: string): number => {
-  if (!category) return 99;
-  const cat = category.toLowerCase().trim();
-  if (cat.includes('red') || cat === 'r') return 1;
-  if (cat.includes('black') || cat === 'bk' || cat === 'blk') return 2;
-  if (cat.includes('blue') || cat === 'b') return 3;
-  if (cat.includes('white') || cat === 'w') return 4;
-  if (cat.includes('icon') || cat.includes('legend') || cat.includes('tier 1') || cat.includes('marquee')) return 1;
-  if (cat.includes('tier 2') || cat.includes('classic') || cat.includes('gold')) return 2;
-  if (cat.includes('tier 3') || cat.includes('silver')) return 3;
-  if (cat.includes('uncapped') || cat.includes('local') || cat.includes('base') || cat.includes('realplayer')) return 5;
-  return 10;
-};
+const getCategoryPriority = (category?: string): number => getSubstitutionCategoryPriority(category);
 
-const getCategoryBadgeClass = (category?: string) => {
-  if (!category) return 'bg-slate-100 text-slate-700 border-slate-200';
-  const cat = category.toLowerCase().trim();
-  if (cat.includes('red') || cat === 'r') {
-    return 'bg-red-100 text-red-800 border-red-300 font-extrabold';
-  }
-  if (cat.includes('black') || cat === 'bk' || cat === 'blk') {
-    return 'bg-slate-900 text-white border-slate-700 font-extrabold';
-  }
-  if (cat.includes('blue') || cat === 'b') {
-    return 'bg-blue-100 text-blue-800 border-blue-200 font-bold';
-  }
-  if (cat.includes('white') || cat === 'w') {
-    return 'bg-slate-100 text-slate-700 border-slate-300 font-semibold';
-  }
-  return 'bg-blue-100 text-blue-800 border-blue-200';
-};
+const getCategoryBadgeClass = (category?: string) => getSubstitutionCategoryBadgeClass(category);
 
 interface Matchup {
   home_player_id: string;
@@ -270,9 +249,6 @@ export default function FixturePage() {
   const [isSubModalOpen, setIsSubModalOpen] = useState(false);
   const [subMatchupIndex, setSubMatchupIndex] = useState<number | null>(null);
   const [subSide, setSubSide] = useState<'home' | 'away' | null>(null);
-  const [subSlotIdx, setSubSlotIdx] = useState<number>(0);
-  const [subNewPlayerId, setSubNewPlayerId] = useState<string>('');
-  const [subPenaltyAmount, setSubPenaltyAmount] = useState(2); // Penalty goals to award opponent
 
   // Swap state
   const [swapMode, setSwapMode] = useState(false);
@@ -297,52 +273,6 @@ export default function FixturePage() {
   // Substitution deadline tracking
   const [substitutionDeadline, setSubstitutionDeadline] = useState<Date | null>(null);
   const [canMakeSubstitution, setCanMakeSubstitution] = useState(false);
-
-  // Auto-calculate substitution penalty
-  useEffect(() => {
-    if (subMatchupIndex === null || !subSide || !subNewPlayerId) {
-      return;
-    }
-
-    const matchup = matchups[subMatchupIndex];
-    if (!matchup) return;
-    const isHome = subSide === 'home';
-    const sideIds = isHome
-      ? (Array.isArray(matchup.home_player_ids) && matchup.home_player_ids.length > 0 ? matchup.home_player_ids : (matchup.home_player_id ? [matchup.home_player_id] : []))
-      : (Array.isArray(matchup.away_player_ids) && matchup.away_player_ids.length > 0 ? matchup.away_player_ids : (matchup.away_player_id ? [matchup.away_player_id] : []));
-    const currentPlayerId = sideIds[subSlotIdx] || sideIds[0] || (isHome ? matchup.home_player_id : matchup.away_player_id);
-
-    const playersList = isHome ? homePlayers : awayPlayers;
-    const squadMap = isHome ? homeSquadById : awaySquadById;
-    const currentPlayer = squadMap.get(currentPlayerId) || playersList.find(p => p.player_id === currentPlayerId);
-    const newPlayer = squadMap.get(subNewPlayerId) || playersList.find(p => p.player_id === subNewPlayerId);
-
-    if (currentPlayer && newPlayer) {
-      const outCategory = String(currentPlayer.category || 'classic').toLowerCase();
-      const inCategory = String(newPlayer.category || 'classic').toLowerCase();
-
-      const priorities: { [key: string]: number } = {
-        '1st': 1,
-        '2nd': 2,
-        '3rd': 3,
-        '4th': 4,
-        'red': 1,
-        'black': 2,
-        'blue': 3,
-        'white': 4,
-      };
-
-      const pOut = priorities[outCategory] || 0;
-      const pIn = priorities[inCategory] || 0;
-      let penalty = 2;
-
-      if (pOut && pIn && pIn < pOut) {
-        penalty = 2 + (pOut - pIn);
-      }
-
-      setSubPenaltyAmount(penalty);
-    }
-  }, [subNewPlayerId, subMatchupIndex, subSide, subSlotIdx, matchups, homePlayers, awayPlayers, homeSquadById, awaySquadById]);
 
   // Null matchups state
   const [nullMatchups, setNullMatchups] = useState<Set<number>>(new Set());
@@ -1653,79 +1583,31 @@ export default function FixturePage() {
     }
   };
 
-  const handleSubstitution = async () => {
-    if (subMatchupIndex === null || !subSide || !subNewPlayerId) return;
+  const handleSubstitution = async (payload: {
+    slotIndex: number;
+    newPlayer: SubstitutionPlayerInfo;
+    penaltyGoals: number;
+  }) => {
+    if (subMatchupIndex === null || !subSide) return;
 
-    const matchup = matchups[subMatchupIndex];
-    const isHome = subSide === 'home';
-    const rawIds = isHome ? matchup.home_player_ids : matchup.away_player_ids;
-    const rawNames = isHome ? matchup.home_player_names : matchup.away_player_names;
-    const sideIds = Array.isArray(rawIds) && rawIds.length > 0
-      ? [...rawIds]
-      : (isHome ? (matchup.home_player_id ? [matchup.home_player_id] : []) : (matchup.away_player_id ? [matchup.away_player_id] : []));
-    const sideNames = Array.isArray(rawNames) && rawNames.length > 0
-      ? [...rawNames]
-      : (isHome ? (matchup.home_player_name ? [matchup.home_player_name] : []) : (matchup.away_player_name ? [matchup.away_player_name] : []));
+    const { nextMatchups, totalPenalty } = buildSubstitutedMatchups({
+      matchups,
+      matchupIndex: subMatchupIndex,
+      side: subSide,
+      slotIndex: payload.slotIndex,
+      newPlayer: payload.newPlayer,
+      penaltyGoals: payload.penaltyGoals,
+    });
 
-    const targetSlot = Math.min(Math.max(0, subSlotIdx), Math.max(0, sideIds.length - 1));
-    const currentPlayerId = sideIds[targetSlot] || (isHome ? matchup.home_player_id : matchup.away_player_id);
-    const currentPlayerName = sideNames[targetSlot] || (isHome ? matchup.home_player_name : matchup.away_player_name);
-
-    // Get new player details from full team squad or starting lineup
-    const playersList = isHome ? homePlayers : awayPlayers;
-    const squadMap = isHome ? homeSquadById : awaySquadById;
-    const newPlayer = squadMap.get(subNewPlayerId) || playersList.find(p => p.player_id === subNewPlayerId);
-    if (!newPlayer) {
-      showAlert({
-        type: 'error',
-        title: 'Player Not Found',
-        message: 'Selected player not found'
-      });
-      return;
-    }
-    const newPlayerName = newPlayer.player_name || newPlayer.name || subNewPlayerId;
-
-    // Use the penalty amount entered by the team (stored in subPenaltyAmount state)
-    const totalPenalty = Math.max(0, Number(subPenaltyAmount) || 0);
-
-    // No separate confirm modal - button in main modal handles confirmation
     setIsSaving(true);
     try {
-      const newMatchups = [...matchups];
-      const nextIds = sideIds.length > 0 ? [...sideIds] : [subNewPlayerId];
-      const nextNames = sideNames.length > 0 ? [...sideNames] : [newPlayerName];
-      nextIds[targetSlot] = subNewPlayerId;
-      nextNames[targetSlot] = newPlayerName;
-      const joinedNames = nextNames.join(' & ');
-
-      if (isHome) {
-        newMatchups[subMatchupIndex].home_original_player_id = currentPlayerId;
-        newMatchups[subMatchupIndex].home_original_player_name = currentPlayerName;
-        newMatchups[subMatchupIndex].home_player_id = nextIds[0];
-        newMatchups[subMatchupIndex].home_player_name = joinedNames;
-        if (Array.isArray(matchup.home_player_ids) || nextIds.length > 1) {
-          newMatchups[subMatchupIndex].home_player_ids = nextIds;
-          newMatchups[subMatchupIndex].home_player_names = nextNames;
-        }
-        newMatchups[subMatchupIndex].home_substituted = true;
-        newMatchups[subMatchupIndex].home_sub_penalty = totalPenalty;
-      } else {
-        newMatchups[subMatchupIndex].away_original_player_id = currentPlayerId;
-        newMatchups[subMatchupIndex].away_original_player_name = currentPlayerName;
-        newMatchups[subMatchupIndex].away_player_id = nextIds[0];
-        newMatchups[subMatchupIndex].away_player_name = joinedNames;
-        if (Array.isArray(matchup.away_player_ids) || nextIds.length > 1) {
-          newMatchups[subMatchupIndex].away_player_ids = nextIds;
-          newMatchups[subMatchupIndex].away_player_names = nextNames;
-        }
-        newMatchups[subMatchupIndex].away_substituted = true;
-        newMatchups[subMatchupIndex].away_sub_penalty = totalPenalty;
-      }
-
       const response = await fetchWithTokenRefresh(`/api/fixtures/${fixtureId}/matchups`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ matchups: newMatchups }),
+        body: JSON.stringify({
+          matchups: nextMatchups,
+          is_substitution: true,
+        }),
       });
 
       if (!response.ok) {
@@ -1733,17 +1615,15 @@ export default function FixturePage() {
         throw new Error(errBody.error || 'Failed to substitute');
       }
 
-      setMatchups(newMatchups);
+      setMatchups(nextMatchups);
       setIsSubModalOpen(false);
       setSubMatchupIndex(null);
       setSubSide(null);
-      setSubSlotIdx(0);
-      setSubNewPlayerId('');
 
       showAlert({
         type: 'success',
         title: 'Substitution Complete',
-        message: `${newPlayerName} substituted in successfully!\n+${totalPenalty} penalty goals awarded to opponent.`
+        message: `${payload.newPlayer.player_name} substituted in successfully!\n+${totalPenalty} penalty goals awarded to opponent.`
       });
     } catch (error: any) {
       console.error('Error substituting:', error);
@@ -3312,14 +3192,44 @@ export default function FixturePage() {
                                 </span>
                               )}
                             </div>
-                            {isPOTD && (
-                              <div className="flex items-center gap-1 px-3 py-1 bg-yellow-400 text-yellow-900 rounded-full text-xs font-bold shadow-md">
-                                <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
-                                  <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z" />
-                                </svg>
-                                MOTM
-                              </div>
-                            )}
+                            <div className="flex items-center gap-2 flex-wrap">
+                              {isPOTD && (
+                                <div className="flex items-center gap-1 px-3 py-1 bg-yellow-400 text-yellow-900 rounded-full text-xs font-bold shadow-md">
+                                  <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
+                                    <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z" />
+                                  </svg>
+                                  MOTM
+                                </div>
+                              )}
+                              {canEnterResults && (
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSubMatchupIndex(idx);
+                                      setSubSide('home');
+                                      setIsSubModalOpen(true);
+                                    }}
+                                    className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-white text-[10px] font-mono font-bold uppercase tracking-wider rounded-lg transition-all shadow-xs cursor-pointer"
+                                    title={`Substitute ${fixture.home_team_name} Player`}
+                                  >
+                                    🔁 H
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSubMatchupIndex(idx);
+                                      setSubSide('away');
+                                      setIsSubModalOpen(true);
+                                    }}
+                                    className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-white text-[10px] font-mono font-bold uppercase tracking-wider rounded-lg transition-all shadow-xs cursor-pointer"
+                                    title={`Substitute ${fixture.away_team_name} Player`}
+                                  >
+                                    🔁 A
+                                  </button>
+                                </div>
+                              )}
+                            </div>
                           </div>
 
                           {renderMatchAdjustmentsBanner(matchup)}
@@ -3758,12 +3668,9 @@ export default function FixturePage() {
                                 onClick={() => {
                                   setSubMatchupIndex(idx);
                                   setSubSide('home');
-                                  setSubSlotIdx(0);
-                                  setSubNewPlayerId('');
-                                  setSubPenaltyAmount(2); // Reset to default
                                   setIsSubModalOpen(true);
                                 }}
-                                className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-white text-[10px] font-mono font-bold uppercase tracking-wider rounded-lg transition-all shadow-sm"
+                                className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-white text-[10px] font-mono font-bold uppercase tracking-wider rounded-lg transition-all shadow-sm cursor-pointer"
                                 title="Substitute Home Player"
                               >
                                 <span className="relative flex items-center gap-1">
@@ -3779,12 +3686,9 @@ export default function FixturePage() {
                                 onClick={() => {
                                   setSubMatchupIndex(idx);
                                   setSubSide('away');
-                                  setSubSlotIdx(0);
-                                  setSubNewPlayerId('');
-                                  setSubPenaltyAmount(2); // Reset to default
                                   setIsSubModalOpen(true);
                                 }}
-                                className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-white text-[10px] font-mono font-bold uppercase tracking-wider rounded-lg transition-all shadow-sm"
+                                className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-white text-[10px] font-mono font-bold uppercase tracking-wider rounded-lg transition-all shadow-sm cursor-pointer"
                                 title="Substitute Away Player"
                               >
                                 <span className="relative flex items-center gap-1">
@@ -5719,236 +5623,26 @@ export default function FixturePage() {
       </div>
 
       {/* Substitution Modal */}
-      {isSubModalOpen && subMatchupIndex !== null && subSide && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/70 backdrop-blur-xs overflow-y-auto">
-          <div className="console-card bg-white border border-slate-200/60 rounded-2xl sm:rounded-3xl shadow-xl max-w-md w-full max-h-[calc(100vh-2rem)] sm:max-h-[90vh] flex flex-col my-auto font-mono overflow-hidden">
-            <div className="flex items-center justify-between p-4 sm:p-5 border-b border-slate-100 shrink-0">
-              <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider">🔁 Substitute Player</h3>
-              <button
-                onClick={() => setIsSubModalOpen(false)}
-                className="text-gray-400 hover:text-gray-600 p-1 rounded-lg hover:bg-slate-100 transition-colors"
-              >
-                <svg className="w-5 h-5 sm:w-6 sm:h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
-                </svg>
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-4 sm:p-5 overscroll-contain">
-              <div className="mb-4">
-                {(() => {
-                  const matchup = matchups[subMatchupIndex];
-                  const isHome = subSide === 'home';
-                  const rawIds = isHome ? matchup.home_player_ids : matchup.away_player_ids;
-                  const rawNames = isHome ? matchup.home_player_names : matchup.away_player_names;
-                  const sideIds = Array.isArray(rawIds) && rawIds.length > 0
-                    ? rawIds
-                    : (isHome ? (matchup.home_player_id ? [matchup.home_player_id] : []) : (matchup.away_player_id ? [matchup.away_player_id] : []));
-                  const sideNames = Array.isArray(rawNames) && rawNames.length > 0
-                    ? rawNames
-                    : (isHome ? (matchup.home_player_name ? [matchup.home_player_name] : []) : (matchup.away_player_name ? [matchup.away_player_name] : []));
-                  const targetSlot = Math.min(Math.max(0, subSlotIdx), Math.max(0, sideIds.length - 1));
-                  const currentPlayerId = sideIds[targetSlot] || (isHome ? matchup.home_player_id : matchup.away_player_id);
-                  const currentPlayerName = sideNames[targetSlot] || (isHome ? matchup.home_player_name : matchup.away_player_name);
-                  const squadMap = isHome ? homeSquadById : awaySquadById;
-                  const squadByName = isHome ? homeSquadByName : awaySquadByName;
-                  const playerMatch = squadMap.get(currentPlayerId) || squadByName.get(currentPlayerName?.toLowerCase());
-                  const currentCategory = playerMatch?.category;
-
-                  return (
-                    <div className="space-y-3 font-mono text-xs">
-                      {sideIds.length > 1 && (
-                        <div>
-                          <span className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">
-                            Select Player to Sub Out (Co-op 2v2)
-                          </span>
-                          <div className="grid grid-cols-2 gap-2">
-                            {sideIds.map((pid, sIdx) => (
-                              <button
-                                key={`sub-slot-${pid}-${sIdx}`}
-                                type="button"
-                                onClick={() => {
-                                  setSubSlotIdx(sIdx);
-                                  setSubNewPlayerId('');
-                                }}
-                                className={`no-console-override px-2.5 py-2 rounded-xl border text-left transition-all cursor-pointer ${
-                                  targetSlot === sIdx
-                                    ? 'bg-amber-50 border-amber-400 text-amber-950 font-black'
-                                    : 'bg-slate-50 border-slate-200 text-slate-700 font-bold hover:border-slate-300'
-                                }`}
-                              >
-                                <span className="block text-[9px] text-slate-400 uppercase">Slot {sIdx + 1}</span>
-                                <span className="truncate block text-xs">{sideNames[sIdx] || pid}</span>
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                      <div className="bg-slate-50 border border-slate-200 p-3 rounded-xl flex items-center justify-between gap-3">
-                        <div className="flex items-center gap-3">
-                          <PlayerPhoto
-                            photoUrl={playerMatch?.photo_url}
-                            playerName={currentPlayerName}
-                            size={40}
-                            shape="circle"
-                            posXCircle={playerMatch?.photo_position_x_circle}
-                            posYCircle={playerMatch?.photo_position_y_circle}
-                            scaleCircle={playerMatch?.photo_scale_circle}
-                            className="border border-slate-300 flex-shrink-0"
-                          />
-                          <div className="flex flex-col min-w-0">
-                            <span className="text-slate-400 uppercase tracking-wider text-[9px] font-bold">Subbing Out</span>
-                            <span className="font-extrabold text-slate-900 truncate text-sm">{currentPlayerName}</span>
-                            {currentCategory && (
-                              <span className={`inline-block text-[8px] uppercase tracking-wider px-1.5 py-0.2 rounded border self-start mt-0.5 ${getCategoryBadgeClass(currentCategory)}`}>
-                                {currentCategory}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                        <span className="px-2 py-1 bg-red-50 text-red-700 border border-red-200 text-[10px] font-bold rounded-lg uppercase whitespace-nowrap">
-                          OFF 🛑
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })()}
-              </div>
-
-              <div className="mb-2">
-                <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">
-                  Select Replacement Player
-                </label>
-                <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-                  {(() => {
-                    const isHome = subSide === 'home';
-                    const isTTFixtureModal = Boolean(
-                      (fixture as any)?.tournament_type === 'triple_threat' ||
-                      (fixture as any)?.matchday_format === 'triple_threat' ||
-                      matchups.some(m => !!(m as any).match_mode)
-                    );
-                    const squadMap = isHome ? homeSquadById : awaySquadById;
-                    const fallbackList = isHome ? homePlayers : awayPlayers;
-                    const baseList = squadMap.size > 0 ? Array.from(squadMap.values()) : fallbackList;
-
-                    const excludedIds = new Set<string>();
-                    if (isTTFixtureModal) {
-                      matchups.forEach((m) => {
-                        const ids = isHome
-                          ? (Array.isArray(m.home_player_ids) && m.home_player_ids.length > 0 ? m.home_player_ids : (m.home_player_id ? [m.home_player_id] : []))
-                          : (Array.isArray(m.away_player_ids) && m.away_player_ids.length > 0 ? m.away_player_ids : (m.away_player_id ? [m.away_player_id] : []));
-                        ids.forEach((id) => id && excludedIds.add(String(id)));
-                      });
-                    } else if (subMatchupIndex !== null) {
-                      const currentMatchup = matchups[subMatchupIndex];
-                      const currentPlayerId = isHome ? currentMatchup.home_player_id : currentMatchup.away_player_id;
-                      if (currentPlayerId) excludedIds.add(String(currentPlayerId));
-                    }
-
-                    return baseList
-                      .filter(player => player?.player_id && !excludedIds.has(String(player.player_id)))
-                      .map((player) => {
-                        const isSelected = subNewPlayerId === player.player_id;
-                        const playerMatch = squadMap.get(player.player_id) || player;
-                        const category = playerMatch?.category || player.category || 'realplayer';
-
-                        return (
-                          <div
-                            key={player.player_id}
-                            onClick={() => setSubNewPlayerId(player.player_id)}
-                            className={`flex items-center justify-between p-2.5 rounded-xl border cursor-pointer transition-all ${
-                              isSelected
-                                ? 'bg-amber-50 border-amber-400 shadow-sm'
-                                : 'bg-white border-slate-200 hover:border-slate-300'
-                            }`}
-                          >
-                            <div className="flex items-center gap-3 min-w-0">
-                              <PlayerPhoto
-                                photoUrl={playerMatch?.photo_url || player.photo_url}
-                                playerName={player.player_name || player.name}
-                                size={36}
-                                shape="circle"
-                                posXCircle={playerMatch?.photo_position_x_circle}
-                                posYCircle={playerMatch?.photo_position_y_circle}
-                                scaleCircle={playerMatch?.photo_scale_circle}
-                                className="border border-slate-300 flex-shrink-0"
-                              />
-                              <div className="flex flex-col min-w-0">
-                                <span className="font-extrabold text-xs text-slate-900 truncate">
-                                  {player.player_name || player.name}
-                                </span>
-                                <span className={`inline-block text-[8px] uppercase tracking-wider px-1.5 py-0.2 rounded border self-start mt-0.5 ${getCategoryBadgeClass(category)}`}>
-                                  {category}
-                                </span>
-                              </div>
-                            </div>
-                            {isSelected && (
-                              <span className="text-amber-600 font-bold text-[10px] uppercase bg-amber-100 border border-amber-200 px-2 py-0.5 rounded-lg whitespace-nowrap">
-                                Selected ✓
-                              </span>
-                            )}
-                          </div>
-                        );
-                      });
-                  })()}
-                </div>
-                {subNewPlayerId && (
-                  <div className="mt-3 p-3 bg-orange-50 border border-orange-200 rounded-xl font-mono text-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-extrabold text-orange-900 uppercase tracking-wider text-[10px]">
-                        <AlertTriangle className="w-3 h-3 inline text-orange-500 mr-1" /> Extra Goals to Opponent
-                      </span>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => setSubPenaltyAmount(Math.max(0, subPenaltyAmount - 1))}
-                          className="w-7 h-7 bg-white border border-orange-300 text-orange-900 rounded-lg font-extrabold hover:bg-orange-100 transition-all flex items-center justify-center text-sm shadow-2xs cursor-pointer"
-                        >
-                          -
-                        </button>
-                        <input
-                          type="number"
-                          min="0"
-                          value={subPenaltyAmount}
-                          onChange={(e) => setSubPenaltyAmount(Math.max(0, parseInt(e.target.value) || 0))}
-                          className="w-12 px-1 py-1 bg-white border border-orange-300 rounded-lg text-center font-black text-sm text-orange-900 focus:ring-2 focus:ring-orange-500/20"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setSubPenaltyAmount(subPenaltyAmount + 1)}
-                          className="w-7 h-7 bg-white border border-orange-300 text-orange-900 rounded-lg font-extrabold hover:bg-orange-100 transition-all flex items-center justify-center text-sm shadow-2xs cursor-pointer"
-                        >
-                          +
-                        </button>
-                        <span className="text-[10px] font-bold text-orange-700 ml-1">Goals</span>
-                      </div>
-                    </div>
-                    <p className="text-[9px] text-orange-500 mt-1.5 font-bold uppercase tracking-wider leading-relaxed">
-                      You can edit/decrease this extra goals penalty (e.g. 0, 1, 2, etc.).
-                    </p>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div className="flex gap-3 p-4 sm:p-5 border-t border-slate-100 shrink-0 bg-slate-50/50">
-              <button
-                onClick={() => setIsSubModalOpen(false)}
-                className="flex-1 px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 rounded-xl font-mono font-bold text-xs uppercase tracking-wider transition-all cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleSubstitution}
-                disabled={!subNewPlayerId || isSaving}
-                className="flex-1 px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-white border border-slate-900 rounded-xl font-mono font-bold text-xs uppercase tracking-wider transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-              >
-                {isSaving ? 'Substituting...' : subNewPlayerId ? 'Confirm Substitution' : 'Select Player First'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <FixtureSubstitutionModal
+        isOpen={isSubModalOpen}
+        matchups={matchups}
+        matchupIndex={subMatchupIndex}
+        side={subSide}
+        teamName={subSide === 'home' ? fixture.home_team_name : fixture.away_team_name}
+        squadPlayers={(() => {
+          const map = subSide === 'home' ? homeSquadById : awaySquadById;
+          const fallback = subSide === 'home' ? homePlayers : awayPlayers;
+          return map.size > 0 ? Array.from(map.values()) : fallback;
+        })()}
+        isTripleThreat={isTT}
+        isSaving={isSaving}
+        onClose={() => {
+          setIsSubModalOpen(false);
+          setSubMatchupIndex(null);
+          setSubSide(null);
+        }}
+        onConfirm={handleSubstitution}
+      />
 
       {/* Modal Components */}
       <AlertModal

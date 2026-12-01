@@ -738,6 +738,7 @@ export async function PUT(
     const { fixtureId } = await params;
     const body = await request.json();
     const { matchups } = body;
+    const isSubstitution = Boolean(body.is_substitution);
 
     // Validate
     if (!matchups || !Array.isArray(matchups) || matchups.length === 0) {
@@ -812,6 +813,9 @@ export async function PUT(
     if (isTripleThreat) {
       const allHomeIds: string[] = [];
       const allAwayIds: string[] = [];
+      const hasHomeSubstitution = isSubstitution || normalizedMatchups.some((m) => Boolean(m.home_substituted));
+      const hasAwaySubstitution = isSubstitution || normalizedMatchups.some((m) => Boolean(m.away_substituted));
+
       for (const m of normalizedMatchups) {
         const reqCount = m.match_mode === 'coop' ? 2 : 1;
         if (m.homeSide.ids.length !== reqCount || m.awaySide.ids.length !== reqCount) {
@@ -822,10 +826,19 @@ export async function PUT(
             { status: 400 }
           );
         }
+        if (new Set(m.homeSide.ids).size !== m.homeSide.ids.length || new Set(m.awaySide.ids).size !== m.awaySide.ids.length) {
+          return NextResponse.json(
+            { error: `Match #${m.position} cannot assign the same player twice on the same side` },
+            { status: 400 }
+          );
+        }
         allHomeIds.push(...m.homeSide.ids);
         allAwayIds.push(...m.awaySide.ids);
       }
-      if (new Set(allHomeIds).size !== allHomeIds.length || new Set(allAwayIds).size !== allAwayIds.length) {
+      if (
+        (!hasHomeSubstitution && new Set(allHomeIds).size !== allHomeIds.length) ||
+        (!hasAwaySubstitution && new Set(allAwayIds).size !== allAwayIds.length)
+      ) {
         return NextResponse.json(
           { error: 'Each player can only be assigned to one Triple Threat slot per fixture' },
           { status: 400 }
@@ -923,11 +936,15 @@ export async function PUT(
       }
     }
 
-    // Keep Triple Threat team lineups in sync with edited matchups
+    // Keep Triple Threat team lineups in sync with edited matchups (preserve original 5-player lineup when substituted)
     if (isTripleThreat && fixtureMeta) {
       const sorted = [...normalizedMatchups].sort((a: any, b: any) => (a.position ?? 0) - (b.position ?? 0));
       const syncSideLineup = async (teamId: string | null | undefined, side: 'home' | 'away') => {
         if (!teamId) return;
+        const sideHasSub = isSubstitution || sorted.some((m: any) =>
+          side === 'home' ? Boolean(m.home_substituted) : Boolean(m.away_substituted)
+        );
+        if (sideHasSub) return;
         const getSidePairs = (m: any) => {
           const s = side === 'home' ? m.homeSide : m.awaySide;
           return s.ids.map((id: string, i: number) => ({
