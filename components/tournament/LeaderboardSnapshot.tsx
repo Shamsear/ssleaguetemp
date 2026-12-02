@@ -27,6 +27,7 @@ export interface LeaderboardSnapshotProps {
   tournamentName: string;
   seasonName: string;
   myTeamId?: string | null; // Optional: ID of the user's team to highlight
+  isTripleThreat?: boolean;
 }
 
 export function LeaderboardSnapshot({
@@ -34,6 +35,7 @@ export function LeaderboardSnapshot({
   tournamentName,
   seasonName,
   myTeamId,
+  isTripleThreat = false,
 }: LeaderboardSnapshotProps) {
   // Group by group name (or 'Overall' if no groups)
   const byGroup = standings.reduce<Record<string, StandingRow[]>>((acc, s) => {
@@ -97,7 +99,10 @@ export function LeaderboardSnapshot({
           <table style={{ width: '100%', borderCollapse: 'collapse' }}>
             <thead>
               <tr style={{ background: '#fcfaf5', borderBottom: '1px solid rgba(232,168,0,0.2)' }}>
-                {['#', 'Team', 'P', 'W', 'D', 'L', 'GF', 'GA', 'GD', 'Pts'].map((h, i) => (
+                {(isTripleThreat
+                  ? ['#', 'Team', 'P', 'W', 'D', 'L', 'PF', 'PA', 'PD', 'Pts']
+                  : ['#', 'Team', 'P', 'W', 'D', 'L', 'GF', 'GA', 'GD', 'Pts']
+                ).map((h, i) => (
                   <th key={h} style={{
                     padding: i === 0 ? '16px 10px 16px 20px' : i === 1 ? '16px 10px' : '16px 14px',
                     textAlign: i <= 1 ? 'left' : 'center',

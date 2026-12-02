@@ -342,7 +342,7 @@ export default function TripleThreatPosterHub({ tournamentId }: TripleThreatPost
                     Points <span>Table</span>
                   </h2>
                   <div className="rule-line"></div>
-                  <div className="pill-note">Pts = Mode Points + Bonus</div>
+                  <div className="pill-note">Win 3 · Draw 1 · Loss 0 · GD = Tie Pts Diff</div>
                 </div>
 
                 <div className="rank-wrap">

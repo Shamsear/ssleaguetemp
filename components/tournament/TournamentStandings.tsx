@@ -213,6 +213,7 @@ export default function TournamentStandings({ tournamentId, currentUserId }: Tou
             format={format}
             selectedRound={selectedRound}
             availableRounds={availableRounds}
+            isTripleThreat={data.is_triple_threat}
           />
         </div>
       )}
@@ -252,6 +253,7 @@ export default function TournamentStandings({ tournamentId, currentUserId }: Tou
               currentUserId={currentUserId}
               showPlayoffIndicator={has_knockout}
               playoffSpots={playoff_spots || 4}
+              isTripleThreat={data.is_triple_threat}
             />
           )}
           

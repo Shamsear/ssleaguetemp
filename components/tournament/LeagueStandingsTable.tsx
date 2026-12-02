@@ -23,13 +23,15 @@ interface LeagueStandingsTableProps {
   currentUserId?: string;
   showPlayoffIndicator?: boolean;
   playoffSpots?: number;
+  isTripleThreat?: boolean;
 }
 
 export default function LeagueStandingsTable({ 
   standings, 
   currentUserId,
   showPlayoffIndicator = false,
-  playoffSpots = 4
+  playoffSpots = 4,
+  isTripleThreat = false
 }: LeagueStandingsTableProps) {
   const [viewMode, setViewMode] = useState<'table' | 'cards'>('table');
   
@@ -169,14 +171,14 @@ export default function LeagueStandingsTable({
                     </div>
                   </div>
                   
-                  {/* Goals */}
+                  {/* Goals / Points For & Against */}
                   <div className="grid grid-cols-3 gap-2 mt-2 text-center text-[10px] font-bold uppercase tracking-wider">
                     <div className="bg-slate-50/50 rounded-lg p-1.5 border border-slate-250/20">
-                      <div className="text-slate-400 font-bold">GF</div>
+                      <div className="text-slate-400 font-bold">{isTripleThreat ? 'PF' : 'GF'}</div>
                       <div className="text-slate-700 font-black mt-0.5">{team.goals_for}</div>
                     </div>
                     <div className="bg-slate-50/50 rounded-lg p-1.5 border border-slate-250/20">
-                      <div className="text-slate-400 font-bold">GA</div>
+                      <div className="text-slate-400 font-bold">{isTripleThreat ? 'PA' : 'GA'}</div>
                       <div className="text-slate-700 font-black mt-0.5">{team.goals_against}</div>
                     </div>
                     <div className={`rounded-lg p-1.5 border ${
@@ -184,7 +186,7 @@ export default function LeagueStandingsTable({
                       team.goal_difference < 0 ? 'bg-rose-50/40 border-rose-100/30 text-rose-750' :
                       'bg-slate-50/50 border-slate-250/20 text-slate-700'
                     }`}>
-                      <div className="font-bold">GD</div>
+                      <div className="font-bold">{isTripleThreat ? 'PD' : 'GD'}</div>
                       <div className="font-black mt-0.5">
                         {team.goal_difference > 0 ? '+' : ''}{team.goal_difference}
                       </div>
@@ -221,13 +223,13 @@ export default function LeagueStandingsTable({
                     L
                   </th>
                   <th className="hidden lg:table-cell px-3 sm:px-6 py-4 font-bold uppercase tracking-wider">
-                    GF
+                    {isTripleThreat ? 'PF' : 'GF'}
                   </th>
                   <th className="hidden lg:table-cell px-3 sm:px-6 py-4 font-bold uppercase tracking-wider">
-                    GA
+                    {isTripleThreat ? 'PA' : 'GA'}
                   </th>
                   <th className="hidden md:table-cell px-3 sm:px-6 py-4 font-bold uppercase tracking-wider">
-                    GD
+                    {isTripleThreat ? 'PD' : 'GD'}
                   </th>
                   <th className="px-3 sm:px-6 py-4 font-bold uppercase tracking-wider text-amber-600">
                     PTS
@@ -346,10 +348,10 @@ export default function LeagueStandingsTable({
               <div><strong className="text-slate-700 font-black">W:</strong> Wins</div>
               <div><strong className="text-slate-700 font-black">D:</strong> Draws</div>
               <div><strong className="text-slate-700 font-black">L:</strong> Losses</div>
-              <div><strong className="text-slate-700 font-black">GF:</strong> Goals For</div>
-              <div><strong className="text-slate-700 font-black">GA:</strong> Goals Against</div>
-              <div><strong className="text-slate-700 font-black">GD:</strong> Goal Difference</div>
-              <div><strong className="text-slate-700 font-black">PTS:</strong> Points</div>
+              <div><strong className="text-slate-700 font-black">{isTripleThreat ? 'PF:' : 'GF:'}</strong> {isTripleThreat ? 'Points For (Tie Pts)' : 'Goals For'}</div>
+              <div><strong className="text-slate-700 font-black">{isTripleThreat ? 'PA:' : 'GA:'}</strong> {isTripleThreat ? 'Points Against (Tie Pts)' : 'Goals Against'}</div>
+              <div><strong className="text-slate-700 font-black">{isTripleThreat ? 'PD:' : 'GD:'}</strong> {isTripleThreat ? 'Points Difference' : 'Goal Difference'}</div>
+              <div><strong className="text-slate-700 font-black">PTS:</strong> {isTripleThreat ? 'Standings Points (3W/1D/0L)' : 'Points'}</div>
             </div>
           </div>
         </div>
@@ -366,7 +368,7 @@ export default function LeagueStandingsTable({
               <h3 className="text-xs font-extrabold text-slate-500 uppercase tracking-wider">Current Leader</h3>
               <p className="text-xl font-extrabold text-slate-800 uppercase tracking-wider mt-1">{topTeam.team_name}</p>
               <p className="text-[10px] text-slate-400 font-bold uppercase mt-1">
-                {topTeam.points} points • {topTeam.wins} wins • GD: {topTeam.goal_difference > 0 ? '+' : ''}{topTeam.goal_difference}
+                {topTeam.points} points • {topTeam.wins} wins • {isTripleThreat ? 'PD' : 'GD'}: {topTeam.goal_difference > 0 ? '+' : ''}{topTeam.goal_difference}
               </p>
             </div>
           </div>

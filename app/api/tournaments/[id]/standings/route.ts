@@ -3,6 +3,50 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getTournamentDb } from '@/lib/neon/tournament-config';
 import { adminDb } from '@/lib/neon/admin-db-wrapper';
 import { normalizeGroupCode } from '@/lib/tournament/group-stage';
+import { resolveFixtureStandingsOutcome } from '@/lib/tournament/triple-threat-engine';
+
+interface StandingsPointsConfig {
+  pointsPerWin: number;
+  pointsPerDraw: number;
+  pointsPerLoss: number;
+}
+
+function accumulateFixtureStandings(
+  homeTeam: any,
+  awayTeam: any,
+  fixture: any,
+  isTripleThreat: boolean,
+  pointsConfig: StandingsPointsConfig
+) {
+  const outcome = resolveFixtureStandingsOutcome({
+    home_score: fixture.home_score,
+    away_score: fixture.away_score,
+    home_points_earned: fixture.home_points_earned,
+    away_points_earned: fixture.away_points_earned,
+    isTripleThreat,
+    ...pointsConfig,
+  });
+
+  homeTeam.matches_played++;
+  awayTeam.matches_played++;
+  homeTeam.goals_for += outcome.homeFor;
+  homeTeam.goals_against += outcome.awayFor;
+  awayTeam.goals_for += outcome.awayFor;
+  awayTeam.goals_against += outcome.homeFor;
+  homeTeam.points += outcome.homePoints;
+  awayTeam.points += outcome.awayPoints;
+
+  if (outcome.homeWon) {
+    homeTeam.wins++;
+    awayTeam.losses++;
+  } else if (outcome.awayWon) {
+    awayTeam.wins++;
+    homeTeam.losses++;
+  } else {
+    homeTeam.draws++;
+    awayTeam.draws++;
+  }
+}
 
 export async function GET(
   request: NextRequest,
@@ -28,7 +72,10 @@ export async function GET(
         t.teams_advancing_per_group,
         t.season_id,
         ts.matchday_format,
-        ts.points_as_gd
+        ts.points_as_gd,
+        ts.points_per_win,
+        ts.points_per_draw,
+        ts.points_per_loss
       FROM tournaments t
       LEFT JOIN tournament_settings ts ON t.id = ts.tournament_id
       WHERE t.id = ${tournamentId}
@@ -61,6 +108,11 @@ export async function GET(
     }
 
     const isTripleThreat = tournament.tournament_type === 'triple_threat' || tournament.matchday_format === 'triple_threat';
+    const pointsConfig: StandingsPointsConfig = {
+      pointsPerWin: tournament.points_per_win ?? 3,
+      pointsPerDraw: tournament.points_per_draw ?? 1,
+      pointsPerLoss: tournament.points_per_loss ?? 0,
+    };
 
     // Get all completed fixtures for this tournament from Neon
     // If upToRound is specified, filter by round_number
@@ -143,7 +195,7 @@ export async function GET(
     // Handle different tournament formats
     if (tournament.has_group_stage) {
       // Group Stage format - calculate standings per group
-      const groupStandings = await calculateGroupStandings(fixtures, tournament.teams_advancing_per_group || 2, sql, tournamentId, isTripleThreat);
+      const groupStandings = await calculateGroupStandings(fixtures, tournament.teams_advancing_per_group || 2, sql, tournamentId, isTripleThreat, pointsConfig);
       
       return NextResponse.json({
         success: true,
@@ -168,7 +220,7 @@ export async function GET(
     } else {
       // League format (or League + Knockout)
       const leagueFixtures = fixtures.filter((f: any) => !f.knockout_round);
-      const standings = await calculateLeagueStandings(leagueFixtures, sql, tournamentId, tournament.season_id, isTripleThreat);
+      const standings = await calculateLeagueStandings(leagueFixtures, sql, tournamentId, tournament.season_id, isTripleThreat, pointsConfig);
       
       // Get playoff teams from tournament settings
       const tournamentSettings = await sql`
@@ -202,7 +254,14 @@ export async function GET(
   }
 }
 
-async function calculateLeagueStandings(fixtures: any[], sql: any, tournamentId: string, seasonId?: string, isTripleThreat: boolean = false) {
+async function calculateLeagueStandings(
+  fixtures: any[],
+  sql: any,
+  tournamentId: string,
+  seasonId?: string,
+  isTripleThreat: boolean = false,
+  pointsConfig: StandingsPointsConfig = { pointsPerWin: 3, pointsPerDraw: 1, pointsPerLoss: 0 }
+) {
   const teamStats: Record<string, any> = {};
 
   try {
@@ -269,47 +328,13 @@ async function calculateLeagueStandings(fixtures: any[], sql: any, tournamentId:
       };
     }
 
-    // Update stats
-    const homeVal = isTripleThreat ? (fixture.home_points_earned ?? homeScore) : homeScore;
-    const awayVal = isTripleThreat ? (fixture.away_points_earned ?? awayScore) : awayScore;
-
-    teamStats[homeTeamId].matches_played++;
-    teamStats[awayTeamId].matches_played++;
-    teamStats[homeTeamId].goals_for += homeVal;
-    teamStats[homeTeamId].goals_against += awayVal;
-    teamStats[awayTeamId].goals_for += awayVal;
-    teamStats[awayTeamId].goals_against += homeVal;
-
-    // Determine result and update points
-    if (isTripleThreat) {
-      teamStats[homeTeamId].points += homeVal;
-      teamStats[awayTeamId].points += awayVal;
-      if (homeVal > awayVal) {
-        teamStats[homeTeamId].wins++;
-        teamStats[awayTeamId].losses++;
-      } else if (awayVal > homeVal) {
-        teamStats[awayTeamId].wins++;
-        teamStats[homeTeamId].losses++;
-      } else {
-        teamStats[homeTeamId].draws++;
-        teamStats[awayTeamId].draws++;
-      }
-    } else {
-      if (homeScore > awayScore) {
-        teamStats[homeTeamId].wins++;
-        teamStats[homeTeamId].points += 3;
-        teamStats[awayTeamId].losses++;
-      } else if (awayScore > homeScore) {
-        teamStats[awayTeamId].wins++;
-        teamStats[awayTeamId].points += 3;
-        teamStats[homeTeamId].losses++;
-      } else {
-        teamStats[homeTeamId].draws++;
-        teamStats[awayTeamId].draws++;
-        teamStats[homeTeamId].points += 1;
-        teamStats[awayTeamId].points += 1;
-      }
-    }
+    accumulateFixtureStandings(
+      teamStats[homeTeamId],
+      teamStats[awayTeamId],
+      fixture,
+      isTripleThreat,
+      pointsConfig
+    );
   });
 
   // Fetch team logos from Neon & Firebase databases
@@ -400,7 +425,14 @@ async function calculateLeagueStandings(fixtures: any[], sql: any, tournamentId:
   return standings;
 }
 
-async function calculateGroupStandings(fixtures: any[], teamsAdvancing: number, sql: any, tournamentId: string, isTripleThreat: boolean = false) {
+async function calculateGroupStandings(
+  fixtures: any[],
+  teamsAdvancing: number,
+  sql: any,
+  tournamentId: string,
+  isTripleThreat: boolean = false,
+  pointsConfig: StandingsPointsConfig = { pointsPerWin: 3, pointsPerDraw: 1, pointsPerLoss: 0 }
+) {
   const groups: Record<string, any> = {};
 
   try {
@@ -492,49 +524,13 @@ async function calculateGroupStandings(fixtures: any[], teamsAdvancing: number, 
       };
     }
 
-    // Update stats
-    const homeTeam = groups[groupName][homeTeamId];
-    const awayTeam = groups[groupName][awayTeamId];
-
-    const homeVal = isTripleThreat ? (fixture.home_points_earned ?? homeScore) : homeScore;
-    const awayVal = isTripleThreat ? (fixture.away_points_earned ?? awayScore) : awayScore;
-
-    homeTeam.matches_played++;
-    awayTeam.matches_played++;
-    homeTeam.goals_for += homeVal;
-    homeTeam.goals_against += awayVal;
-    awayTeam.goals_for += awayVal;
-    awayTeam.goals_against += homeVal;
-
-    if (isTripleThreat) {
-      homeTeam.points += homeVal;
-      awayTeam.points += awayVal;
-      if (homeVal > awayVal) {
-        homeTeam.wins++;
-        awayTeam.losses++;
-      } else if (awayVal > homeVal) {
-        awayTeam.wins++;
-        homeTeam.losses++;
-      } else {
-        homeTeam.draws++;
-        awayTeam.draws++;
-      }
-    } else {
-      if (homeScore > awayScore) {
-        homeTeam.wins++;
-        homeTeam.points += 3;
-        awayTeam.losses++;
-      } else if (awayScore > homeScore) {
-        awayTeam.wins++;
-        awayTeam.points += 3;
-        homeTeam.losses++;
-      } else {
-        homeTeam.draws++;
-        awayTeam.draws++;
-        homeTeam.points += 1;
-        awayTeam.points += 1;
-      }
-    }
+    accumulateFixtureStandings(
+      groups[groupName][homeTeamId],
+      groups[groupName][awayTeamId],
+      fixture,
+      isTripleThreat,
+      pointsConfig
+    );
   });
 
   // Fetch team logos and positioning adjustments from Firebase

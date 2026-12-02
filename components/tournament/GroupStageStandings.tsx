@@ -83,7 +83,7 @@ export default function GroupStageStandings({ groupStandings, currentUserId, isT
           {isTripleThreat && (
             <div className="mt-2.5 px-3 py-1.5 bg-gradient-to-r from-amber-50 to-orange-50 border border-amber-200/60 rounded-xl text-[11px] font-bold text-amber-900 flex items-center gap-2">
               <span>⚡</span>
-              <span><strong>Triple Threat Scoring:</strong> 3 match modes (Co-op 3pts, Duo 3pts, Single 3pts + 1pt Clean Sweep Bonus). Standings GD is Points Difference (PF - PA).</span>
+              <span><strong>Triple Threat Scoring:</strong> 3 pts Win, 1 pt Draw, 0 pts Loss. Match tie points (Co-op 3pts, Duo 3pts, Single 3pts + 1pt Clean Sweep Bonus) count toward PF, PA &amp; PD.</span>
             </div>
           )}
         </div>
@@ -293,10 +293,10 @@ export default function GroupStageStandings({ groupStandings, currentUserId, isT
               <div><strong className="text-slate-700 font-black">W:</strong> Wins</div>
               <div><strong className="text-slate-700 font-black">D:</strong> Draws</div>
               <div><strong className="text-slate-700 font-black">L:</strong> Losses</div>
-              <div><strong className="text-slate-700 font-black">GF:</strong> Goals For</div>
-              <div><strong className="text-slate-700 font-black">GA:</strong> Goals Against</div>
-              <div><strong className="text-slate-700 font-black">GD:</strong> Goal Difference</div>
-              <div><strong className="text-slate-700 font-black">PTS:</strong> Points</div>
+              <div><strong className="text-slate-700 font-black">{isTripleThreat ? 'PF:' : 'GF:'}</strong> {isTripleThreat ? 'Points For (Tie Pts)' : 'Goals For'}</div>
+              <div><strong className="text-slate-700 font-black">{isTripleThreat ? 'PA:' : 'GA:'}</strong> {isTripleThreat ? 'Points Against (Tie Pts)' : 'Goals Against'}</div>
+              <div><strong className="text-slate-700 font-black">{isTripleThreat ? 'PD:' : 'GD:'}</strong> {isTripleThreat ? 'Points Difference' : 'Goal Difference'}</div>
+              <div><strong className="text-slate-700 font-black">PTS:</strong> {isTripleThreat ? 'Standings Points (3W/1D/0L)' : 'Points'}</div>
             </div>
           </div>
         </div>

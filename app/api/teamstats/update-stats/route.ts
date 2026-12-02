@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getTournamentDb } from '@/lib/neon/tournament-config';
+import { resolveFixtureStandingsOutcome } from '@/lib/tournament/triple-threat-engine';
 
 interface MatchupResult {
   position: number;
@@ -32,7 +33,14 @@ export async function POST(request: NextRequest) {
     // Fetch tournament_id and settings from fixture
     const sql = getTournamentDb();
     const fixtureData = await sql`
-      SELECT f.tournament_id, t.tournament_type, ts.matchday_format, ts.scoring_type
+      SELECT
+        f.tournament_id,
+        t.tournament_type,
+        ts.matchday_format,
+        ts.scoring_type,
+        ts.points_per_win,
+        ts.points_per_draw,
+        ts.points_per_loss
       FROM fixtures f
       JOIN tournaments t ON f.tournament_id = t.id
       LEFT JOIN tournament_settings ts ON t.id = ts.tournament_id
@@ -53,6 +61,9 @@ export async function POST(request: NextRequest) {
     const isTripleThreat = tournamentScoringType === 'triple_threat' || 
                            fixtureData[0]?.tournament_type === 'triple_threat' || 
                            fixtureData[0]?.matchday_format === 'triple_threat';
+    const pointsPerWin = Number(fixtureData[0]?.points_per_win ?? 3);
+    const pointsPerDraw = Number(fixtureData[0]?.points_per_draw ?? 1);
+    const pointsPerLoss = Number(fixtureData[0]?.points_per_loss ?? 0);
 
     // Calculate goals for team stats (WITHOUT substitution penalties)
     // Substitution penalties affect match result but not player/team goal stats
@@ -120,7 +131,9 @@ export async function POST(request: NextRequest) {
       draw,
       lost: awayWon,
       is_edit: is_edit || false,
-      is_triple_threat: isTripleThreat
+      points_per_win: pointsPerWin,
+      points_per_draw: pointsPerDraw,
+      points_per_loss: pointsPerLoss
     });
 
     // Update away team stats (goals WITHOUT sub penalties)
@@ -137,7 +150,9 @@ export async function POST(request: NextRequest) {
       draw,
       lost: homeWon,
       is_edit: is_edit || false,
-      is_triple_threat: isTripleThreat
+      points_per_win: pointsPerWin,
+      points_per_draw: pointsPerDraw,
+      points_per_loss: pointsPerLoss
     });
 
     // Get tournament_id from fixture to recalculate positions for this tournament only
@@ -221,10 +236,28 @@ async function updateTeamStats(data: {
   draw: boolean;
   lost: boolean;
   is_edit?: boolean;
-  is_triple_threat?: boolean;
+  points_per_win?: number;
+  points_per_draw?: number;
+  points_per_loss?: number;
 }) {
   const sql = getTournamentDb();
-  const { team_id, season_id, tournament_id, fixture_id, goals_for, goals_against, penalty_goals_for, penalty_goals_against, won, draw, lost, is_edit, is_triple_threat } = data;
+  const {
+    team_id,
+    season_id,
+    tournament_id,
+    fixture_id,
+    goals_for,
+    goals_against,
+    penalty_goals_for,
+    penalty_goals_against,
+    won,
+    draw,
+    lost,
+    is_edit,
+    points_per_win = 3,
+    points_per_draw = 1,
+    points_per_loss = 0,
+  } = data;
 
   // Construct composite ID: teamid_seasonid_tournamentid (NEW FORMAT)
   const statsId = `${team_id}_${season_id}_${tournament_id}`;
@@ -247,6 +280,7 @@ async function updateTeamStats(data: {
     }
 
     // If editing, remove the old fixture data first
+    let replacedIndex = -1;
     if (existingFixtureIndex >= 0 && is_edit) {
       const oldFixture = processedFixtures[existingFixtureIndex];
       console.log(`🔄 Editing fixture ${fixture_id} for team ${team_id}, removing old data first`);
@@ -266,23 +300,37 @@ async function updateTeamStats(data: {
       current.wins = oldWins;
       current.draws = oldDraws;
       current.losses = oldLosses;
-      current.points = is_triple_threat ? (current.points - (oldFixture.points_earned ?? oldFixture.goals_for)) : (oldWins * 3) + oldDraws;
+      current.points = (oldWins * points_per_win) + (oldDraws * points_per_draw) + (oldLosses * points_per_loss);
 
-      // Remove from processed fixtures
-      processedFixtures.splice(existingFixtureIndex, 1);
+      replacedIndex = existingFixtureIndex;
     }
 
-    // New fixture - add stats
-    // Note: goals_for and goals_against already include penalty goals from the fixture
-    const updatedProcessedFixtures = [...processedFixtures, {
+    const fixturePointsOutcome = resolveFixtureStandingsOutcome({
+      home_score: won ? 1 : 0,
+      away_score: lost ? 1 : 0,
+      pointsPerWin: points_per_win,
+      pointsPerDraw: points_per_draw,
+      pointsPerLoss: points_per_loss,
+    });
+
+    const newFixtureEntry = {
       fixture_id,
       goals_for,
       goals_against,
-      points_earned: is_triple_threat ? goals_for : (won ? 3 : draw ? 1 : 0),
+      points_earned: fixturePointsOutcome.homePoints,
       won,
       draw,
       lost
-    }];
+    };
+
+    // New or edited fixture - update stats (preserve original slot order when editing)
+    // Note: goals_for and goals_against already include penalty goals from the fixture
+    const updatedProcessedFixtures = [...processedFixtures];
+    if (replacedIndex >= 0) {
+      updatedProcessedFixtures[replacedIndex] = newFixtureEntry;
+    } else {
+      updatedProcessedFixtures.push(newFixtureEntry);
+    }
 
     const newMatches = (current.matches_played || 0) + 1;
     const newGoalsFor = (current.goals_for || 0) + goals_for;
@@ -291,18 +339,34 @@ async function updateTeamStats(data: {
     const newDraws = (current.draws || 0) + (draw ? 1 : 0);
     const newLosses = (current.losses || 0) + (lost ? 1 : 0);
     const newGoalDifference = newGoalsFor - newGoalsAgainst;
-    const newPoints = is_triple_threat ? ((current.points || 0) + goals_for) : (newWins * 3) + newDraws;
+    const newPoints = (newWins * points_per_win) + (newDraws * points_per_draw) + (newLosses * points_per_loss);
 
-    // Calculate current form (last 5 results, most recent last)
-    const currentFormStr = current.current_form || '';
-    const resultChar = won ? 'W' : draw ? 'D' : 'L';
-    const newForm = (currentFormStr + resultChar).slice(-5); // Keep last 5
+    let newForm: string;
+    let newWinStreak = 0;
+    let newUnbeatenStreak = 0;
 
-    // Calculate win streak (consecutive wins)
-    const newWinStreak = won ? (current.win_streak || 0) + 1 : 0;
+    if (is_edit && updatedProcessedFixtures.length === newMatches) {
+      newForm = updatedProcessedFixtures.slice(-5).map((f: any) => f.won ? 'W' : f.draw ? 'D' : 'L').join('');
+      for (let i = updatedProcessedFixtures.length - 1; i >= 0; i--) {
+        if (updatedProcessedFixtures[i].won) newWinStreak++;
+        else break;
+      }
+      for (let i = updatedProcessedFixtures.length - 1; i >= 0; i--) {
+        if (updatedProcessedFixtures[i].won || updatedProcessedFixtures[i].draw) newUnbeatenStreak++;
+        else break;
+      }
+    } else {
+      // Calculate current form (last 5 results, most recent last)
+      const currentFormStr = current.current_form || '';
+      const resultChar = won ? 'W' : draw ? 'D' : 'L';
+      newForm = (currentFormStr + resultChar).slice(-5); // Keep last 5
 
-    // Calculate unbeaten streak (consecutive wins/draws)
-    const newUnbeatenStreak = (won || draw) ? (current.unbeaten_streak || 0) + 1 : 0;
+      // Calculate win streak (consecutive wins)
+      newWinStreak = won ? (current.win_streak || 0) + 1 : 0;
+
+      // Calculate unbeaten streak (consecutive wins/draws)
+      newUnbeatenStreak = (won || draw) ? (current.unbeaten_streak || 0) + 1 : 0;
+    }
 
     await sql`
       UPDATE teamstats

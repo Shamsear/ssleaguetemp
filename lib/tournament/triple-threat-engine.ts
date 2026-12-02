@@ -1464,3 +1464,57 @@ export function isRoundStartedFromDeadline(params: {
 
   return now >= startAt;
 }
+
+export interface FixtureStandingsOutcome {
+  homeFor: number;
+  awayFor: number;
+  homePoints: number;
+  awayPoints: number;
+  homeWon: boolean;
+  awayWon: boolean;
+  draw: boolean;
+}
+
+/**
+ * Resolves table stats (PF/PA or GF/GA and 3/1/0 standings points) for a single fixture.
+ * For Triple Threat, fixture tie points feed PF/PA -> PD (GD), while standings points
+ * follow standard tie outcomes (3 win / 1 draw / 0 loss).
+ */
+export function resolveFixtureStandingsOutcome(fixture: {
+  home_score?: number | string | null;
+  away_score?: number | string | null;
+  home_points_earned?: number | string | null;
+  away_points_earned?: number | string | null;
+  isTripleThreat?: boolean;
+  pointsPerWin?: number | null;
+  pointsPerDraw?: number | null;
+  pointsPerLoss?: number | null;
+}): FixtureStandingsOutcome {
+  const winPts = fixture.pointsPerWin ?? 3;
+  const drawPts = fixture.pointsPerDraw ?? 1;
+  const lossPts = fixture.pointsPerLoss ?? 0;
+
+  const homeScore = Number(fixture.home_score ?? 0) || 0;
+  const awayScore = Number(fixture.away_score ?? 0) || 0;
+
+  const homeFor = fixture.isTripleThreat
+    ? Number(fixture.home_points_earned ?? homeScore) || 0
+    : homeScore;
+  const awayFor = fixture.isTripleThreat
+    ? Number(fixture.away_points_earned ?? awayScore) || 0
+    : awayScore;
+
+  const homeWon = homeFor > awayFor;
+  const awayWon = awayFor > homeFor;
+  const draw = !homeWon && !awayWon;
+
+  return {
+    homeFor,
+    awayFor,
+    homePoints: homeWon ? winPts : draw ? drawPts : lossPts,
+    awayPoints: awayWon ? winPts : draw ? drawPts : lossPts,
+    homeWon,
+    awayWon,
+    draw,
+  };
+}

@@ -2505,7 +2505,7 @@ export function TournamentDashboardPageContent() {
                       }`}>
                         {scoringSystem === 'triple_threat' && (
                           <p>
-                            <strong>⚡ Triple Threat Scoring:</strong> Matchup win = 3 points, draw = 1 point. If a team wins all 3 matchups (3-0 clean sweep), they receive a <strong>+1 Clean Sweep Bonus</strong> (max 10 pts per tie). Points difference counts directly as Goal Difference (GD).
+                            <strong>⚡ Triple Threat Scoring:</strong> Each mode win = 3 tie pts, draw = 1 tie pt, +1 Clean Sweep Bonus (max 10 tie pts per fixture). Standings award <strong>3 pts Win / 1 pt Draw / 0 pts Loss</strong> based on the final tie result, while tie points difference counts as Goal Difference (PF/PA/GD).
                           </p>
                         )}
                         {scoringSystem === 'goals' && (

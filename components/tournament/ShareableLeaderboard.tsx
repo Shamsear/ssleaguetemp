@@ -43,6 +43,7 @@ interface ShareableLeaderboardProps {
   format?: string;
   selectedRound?: number | null;
   availableRounds?: number[];
+  isTripleThreat?: boolean;
 }
 
 export default function ShareableLeaderboard({ 
@@ -52,6 +53,7 @@ export default function ShareableLeaderboard({
   seasonName,
   format = 'league',
   selectedRound = null,
+  isTripleThreat = false,
 }: ShareableLeaderboardProps) {
   const leaderboardRef = useRef<HTMLDivElement>(null);
   const [isGenerating, setIsGenerating] = useState(false);
@@ -227,6 +229,7 @@ export default function ShareableLeaderboard({
             }))}
             tournamentName={tournamentName}
             seasonName={seasonName || `SEASON ${new Date().getFullYear()}`}
+            isTripleThreat={isTripleThreat}
           />
         </div>
       </div>

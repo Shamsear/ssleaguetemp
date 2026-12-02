@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getTournamentDb } from '@/lib/neon/tournament-config';
 import { neon } from '@neondatabase/serverless';
-import { resolveTripleThreatMode } from '@/lib/tournament/triple-threat-engine';
+import { resolveFixtureStandingsOutcome, resolveTripleThreatMode } from '@/lib/tournament/triple-threat-engine';
 
 export async function GET(
   request: NextRequest,
@@ -17,7 +17,7 @@ export async function GET(
 
     // 1. Fetch Tournament
     const tournamentRows = await sql`
-      SELECT t.*, ts.clean_sweep_bonus, ts.scoring_type
+      SELECT t.*, ts.clean_sweep_bonus, ts.scoring_type, ts.points_per_win, ts.points_per_draw, ts.points_per_loss
       FROM tournaments t
       LEFT JOIN tournament_settings ts ON ts.tournament_id = t.id
       WHERE t.id = ${tournamentId} OR LOWER(t.tournament_code) = LOWER(${tournamentId})
@@ -274,23 +274,33 @@ export async function GET(
 
       matchesList.push(matchObj);
 
-      // Accumulate Standings & Breakdown if completed or live
-      if (hasAnyScore && homeName && awayName) {
+      // Accumulate Standings & Breakdown if completed (group stage only)
+      if (hasAnyScore && homeName && awayName && !f.knockout_round) {
         const homeStat = teamStats.get(homeName);
         const awayStat = teamStats.get(awayName);
+        const outcome = resolveFixtureStandingsOutcome({
+          home_score: hp,
+          away_score: ap,
+          home_points_earned: hp,
+          away_points_earned: ap,
+          isTripleThreat: true,
+          pointsPerWin: Number(tour.points_per_win ?? 3),
+          pointsPerDraw: Number(tour.points_per_draw ?? 1),
+          pointsPerLoss: Number(tour.points_per_loss ?? 0),
+        });
 
         if (homeStat && isCompleted) {
           homeStat.p += 1;
           homeStat.pf += hp;
           homeStat.pa += ap;
           homeStat.gd = homeStat.pf - homeStat.pa;
-          homeStat.pts += hp;
+          homeStat.pts += outcome.homePoints;
           homeStat.bonus += hb;
 
-          if (hp > ap) {
+          if (outcome.homeWon) {
             homeStat.w += 1;
             homeStat.form.push('W');
-          } else if (hp < ap) {
+          } else if (outcome.awayWon) {
             homeStat.l += 1;
             homeStat.form.push('L');
           } else {
@@ -313,13 +323,13 @@ export async function GET(
           awayStat.pf += ap;
           awayStat.pa += hp;
           awayStat.gd = awayStat.pf - awayStat.pa;
-          awayStat.pts += ap;
+          awayStat.pts += outcome.awayPoints;
           awayStat.bonus += ab;
 
-          if (ap > hp) {
+          if (outcome.awayWon) {
             awayStat.w += 1;
             awayStat.form.push('W');
-          } else if (ap < hp) {
+          } else if (outcome.homeWon) {
             awayStat.l += 1;
             awayStat.form.push('L');
           } else {
@@ -407,7 +417,8 @@ export async function GET(
           breakdownArray.push({
             team: st.team,
             group: gName,
-            total: st.pts,
+            total: st.pf,
+            pts: st.pts,
             mds: mdsList
           });
         }
