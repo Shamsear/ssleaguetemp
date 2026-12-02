@@ -21,6 +21,7 @@ import EditMatchupsSection from '@/components/EditMatchupsSection';
 import SearchablePlayerSelect from '@/components/SearchablePlayerSelect';
 import PlayerPhoto from '@/components/PlayerPhoto';
 import FixtureSubstitutionModal from '@/components/FixtureSubstitutionModal';
+import { FixtureResultStatusBadge, FixtureResultStatusBanner } from '@/components/FixtureResultStatus';
 import { extractISTDateString, computeISTResultDeadline } from '@/lib/utils/timezone';
 import {
   calculateTripleThreatFixture,
@@ -39,7 +40,10 @@ import {
   findMotmDisplayInfo,
   resolveMotmPlayerName,
 } from '@/lib/tournament/fixture-motm';
-import { resolveTeamFixtureActionPermissions } from '@/lib/tournament/fixture-permissions';
+import {
+  resolveFixtureResultStatus,
+  resolveTeamFixtureActionPermissions,
+} from '@/lib/tournament/fixture-permissions';
 import {
   buildSubstitutedMatchups,
   getSubstitutionCategoryBadgeClass,
@@ -158,6 +162,9 @@ interface Fixture {
   away_team_name: string;
   leg: string;
   status: string;
+  result?: string | null;
+  home_score?: number | null;
+  away_score?: number | null;
   scheduled_date?: Date;
   lineup_deadline?: string;
   motm_player_id?: string | null;
@@ -1884,6 +1891,33 @@ export default function FixturePage() {
     .toUpperCase();
 
   const phaseInfo = getPhaseInfo();
+  const resultStatus = resolveFixtureResultStatus({
+    fixtureStatus: fixture.status,
+    result: fixture.result,
+    homeScore: fixture.home_score,
+    awayScore: fixture.away_score,
+    matchups,
+  });
+
+  const openResultEntryForm = () => {
+    const duoCount = matchups.filter((m) => resolveTripleThreatMode(m as any) === 'duo').length;
+    if (isTT && duoCount < 2) {
+      showAlert({
+        type: 'warning',
+        title: 'Duo Matchups Required',
+        message: 'Please pair the Duo (2 × 1v1) matchups before entering fixture results.',
+      });
+      return;
+    }
+    const initialResults: { [key: number]: MatchResultEntry } = {};
+    matchups.forEach((m, idx) => {
+      initialResults[idx] = buildInitialMatchResultEntry(m);
+    });
+    setMatchResults(initialResults);
+    setMotmPlayerId(fixture?.motm_player_id?.trim() || null);
+    setIsEditMode(false);
+    setIsResultMode(true);
+  };
 
   const getSectionDeadlineInfo = () => {
     if (!roundDeadlines) return null;
@@ -1976,16 +2010,19 @@ export default function FixturePage() {
               {"<-"} Back
             </Link>
 
-            <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider border ${
-              phaseInfo.color === 'yellow' ? 'bg-amber-50 text-amber-700 border-amber-200' :
-              phaseInfo.color === 'blue' ? 'bg-blue-50 text-blue-700 border-blue-200' :
-              phaseInfo.color === 'purple' ? 'bg-purple-50 text-purple-700 border-purple-200' :
-              phaseInfo.color === 'green' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' :
-              'bg-slate-50 text-slate-700 border-slate-200'
-            }`}>
-              <span className="w-1.5 h-1.5 bg-current rounded-full animate-pulse"></span>
-              {phaseInfo.label}
-            </span>
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
+              <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider border ${
+                phaseInfo.color === 'yellow' ? 'bg-amber-50 text-amber-700 border-amber-200' :
+                phaseInfo.color === 'blue' ? 'bg-blue-50 text-blue-700 border-blue-200' :
+                phaseInfo.color === 'purple' ? 'bg-purple-50 text-purple-700 border-purple-200' :
+                phaseInfo.color === 'green' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' :
+                'bg-slate-50 text-slate-700 border-slate-200'
+              }`}>
+                <span className="w-1.5 h-1.5 bg-current rounded-full animate-pulse"></span>
+                {phaseInfo.label}
+              </span>
+              <FixtureResultStatusBadge status={resultStatus} compact />
+            </div>
           </div>
 
           {/* Compact Mobile Scoreboard Card */}
@@ -2120,7 +2157,7 @@ export default function FixturePage() {
                 </div>
               </div>
 
-              <div className="shrink-0 self-start">
+              <div className="shrink-0 self-start flex flex-wrap items-center gap-2">
                 <span className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-[11px] font-mono font-bold uppercase tracking-wider border whitespace-nowrap ${
                   phaseInfo.color === 'yellow' ? 'bg-amber-50 text-amber-700 border-amber-200' :
                   phaseInfo.color === 'blue' ? 'bg-blue-50 text-blue-700 border-blue-200' :
@@ -2131,6 +2168,7 @@ export default function FixturePage() {
                   <span className="w-1.5 h-1.5 bg-current rounded-full"></span>
                   {phaseInfo.label}
                 </span>
+                <FixtureResultStatusBadge status={resultStatus} />
               </div>
             </div>
 
@@ -2862,35 +2900,29 @@ export default function FixturePage() {
                       if (isResultMode) {
                         setIsResultMode(false);
                       } else {
-                        const duoCount = matchups.filter((m) => resolveTripleThreatMode(m as any) === 'duo').length;
-                        if (isTT && duoCount < 2) {
-                          showAlert({
-                            type: 'warning',
-                            title: 'Duo Matchups Required',
-                            message: 'Please pair the Duo (2 × 1v1) matchups before entering fixture results.',
-                          });
-                          return;
-                        }
-                        const initialResults: { [key: number]: MatchResultEntry } = {};
-                        matchups.forEach((m, idx) => {
-                          initialResults[idx] = buildInitialMatchResultEntry(m);
-                        });
-                        setMatchResults(initialResults);
-                        setMotmPlayerId(fixture?.motm_player_id?.trim() || null);
-                        setIsEditMode(false);
-                        setIsResultMode(true);
+                        openResultEntryForm();
                       }
                     }}
                     className={`flex-1 min-w-[130px] inline-flex items-center justify-center gap-1.5 px-3 py-2 border rounded-xl font-mono font-bold text-xs uppercase tracking-wider shadow-sm transition-all ${
                       isResultMode
                         ? 'bg-amber-500 text-slate-950 border-amber-500 font-extrabold'
-                        : 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-600'
+                        : resultStatus.state === 'draft'
+                          ? 'bg-amber-500 hover:bg-amber-600 text-white border-amber-600'
+                          : 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-600'
                     }`}
                   >
                     <svg className="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
                     </svg>
-                    <span>{isResultMode ? 'Close Results' : matchups.some(m => m.home_goals !== null) ? 'Edit Results' : 'Enter Results'}</span>
+                    <span>
+                      {isResultMode
+                        ? 'Close Results'
+                        : resultStatus.state === 'draft'
+                          ? 'Continue / Submit Draft'
+                          : resultStatus.state === 'submitted'
+                            ? 'Edit Results'
+                            : 'Enter Results'}
+                    </span>
                   </button>
                 )}
               </div>
@@ -3011,10 +3043,30 @@ export default function FixturePage() {
                     const awayGD = (fixture as any)?.away_points_difference ?? (awayTotalScore - homeTotalScore);
 
                     return (
-                      <div className="console-card bg-white border border-slate-200/60 rounded-2xl p-6 shadow-sm font-mono relative overflow-hidden">
-                        <div className="text-center text-xs font-extrabold text-slate-400 uppercase tracking-widest mb-4">
-                          🏆 {isTT ? 'SS TRIPLE THREAT (Three Modes • One Champion)' : tournamentSystem === 'wins' ? 'Points Summary (Win-Based System)' : 'Final Score Summary (Goal-Based System)'}
-                        </div>
+                      <div className="space-y-3">
+                        <FixtureResultStatusBanner
+                          status={resultStatus}
+                          customDescription={
+                            resultStatus.state === 'draft' && !canEnterResults
+                              ? 'Scores are saved as a draft only and are NOT counted in the points table yet. Result entry is closed — ask the committee to finalize this draft.'
+                              : undefined
+                          }
+                          actionLabel={
+                            resultStatus.state === 'draft' && canEnterResults
+                              ? 'Review & Submit Draft'
+                              : undefined
+                          }
+                          onAction={
+                            resultStatus.state === 'draft' && canEnterResults
+                              ? openResultEntryForm
+                              : undefined
+                          }
+                        />
+                        <div className="console-card bg-white border border-slate-200/60 rounded-2xl p-6 shadow-sm font-mono relative overflow-hidden">
+                          <div className="flex flex-wrap items-center justify-center gap-2 text-center text-xs font-extrabold text-slate-400 uppercase tracking-widest mb-4">
+                            <span>🏆 {isTT ? 'SS TRIPLE THREAT (Three Modes • One Champion)' : tournamentSystem === 'wins' ? 'Points Summary (Win-Based System)' : 'Final Score Summary (Goal-Based System)'}</span>
+                            <FixtureResultStatusBadge status={resultStatus} compact />
+                          </div>
                         <div className="flex items-center justify-center gap-6 sm:gap-12">
                           {/* Home Score */}
                           <div className="text-center">
@@ -3093,6 +3145,7 @@ export default function FixturePage() {
                             s = sub penalty, f = fine
                           </div>
                         )}
+                        </div>
                       </div>
                     );
                   })()}
@@ -3314,19 +3367,18 @@ export default function FixturePage() {
                   {canEnterResults && (
                     <button
                       type="button"
-                      onClick={() => {
-                        // Initialize results from existing data
-                        const initialResults: { [key: number]: MatchResultEntry } = {};
-                        matchups.forEach((m, idx) => {
-                          initialResults[idx] = buildInitialMatchResultEntry(m);
-                        });
-                        setMatchResults(initialResults);
-                        setMotmPlayerId(fixture.motm_player_id?.trim() || null);
-                        setIsResultMode(true);
-                      }}
-                      className="w-full inline-flex items-center justify-center px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-white font-mono font-bold text-xs uppercase tracking-wider rounded-xl shadow-sm transition-all"
+                      onClick={openResultEntryForm}
+                      className={`w-full inline-flex items-center justify-center px-4 py-2.5 text-white font-mono font-bold text-xs uppercase tracking-wider rounded-xl shadow-sm transition-all ${
+                        resultStatus.state === 'draft'
+                          ? 'bg-amber-600 hover:bg-amber-700'
+                          : 'bg-slate-800 hover:bg-slate-700'
+                      }`}
                     >
-                      {matchups.some(m => m.home_goals !== null) ? (
+                      {resultStatus.state === 'draft' ? (
+                        <span className="flex items-center justify-center gap-1.5">
+                          <Pencil className="w-4 h-4 text-amber-100" /> Continue / Submit Draft
+                        </span>
+                      ) : resultStatus.state === 'submitted' ? (
                         <span className="flex items-center justify-center gap-1.5">
                           <Pencil className="w-4 h-4 text-slate-300" /> Edit Results
                         </span>
@@ -5000,10 +5052,22 @@ export default function FixturePage() {
                         const awayGD = (fixture as any)?.away_points_difference ?? (awayTotalScore - homeTotalScore);
 
                         return (
-                          <div className="console-card bg-white border border-slate-200/60 rounded-3xl p-5 sm:p-6 shadow-sm font-mono mb-4">
-                            <h3 className="text-center text-sm font-semibold text-gray-600 mb-4">
-                              Match Result {isTT ? '(Triple Threat Points)' : tournamentSystem === 'wins' ? '(Points)' : ''}
-                            </h3>
+                          <div className="space-y-3 mb-4">
+                            <FixtureResultStatusBanner
+                              status={resultStatus}
+                              customDescription={
+                                resultStatus.state === 'draft' && !canEnterResults
+                                  ? 'Scores are saved as a draft only and are NOT counted in the points table yet. Result entry is closed — ask the committee to finalize this draft.'
+                                  : undefined
+                              }
+                            />
+                            <div className="console-card bg-white border border-slate-200/60 rounded-3xl p-5 sm:p-6 shadow-sm font-mono">
+                              <div className="flex flex-wrap items-center justify-center gap-2 mb-4">
+                                <h3 className="text-center text-sm font-semibold text-gray-600">
+                                  Match Result {isTT ? '(Triple Threat Points)' : tournamentSystem === 'wins' ? '(Points)' : ''}
+                                </h3>
+                                <FixtureResultStatusBadge status={resultStatus} compact />
+                              </div>
                             <div className="grid grid-cols-3 gap-4 items-center mb-4">
                               {/* Home Total */}
                               <div className={`text-center p-4 rounded-xl ${winner === 'home' ? 'bg-green-500 text-white shadow-lg scale-105' : 'bg-white text-gray-700'
@@ -5089,6 +5153,7 @@ export default function FixturePage() {
                                 s = sub penalty, f = fine
                               </div>
                             )}
+                            </div>
                           </div>
                         );
                       })()}

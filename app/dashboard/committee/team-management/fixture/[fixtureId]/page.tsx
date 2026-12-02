@@ -14,6 +14,7 @@ import FixtureShareButton from '@/components/FixtureShareButton';
 import CommitteeMatchupCreator from '@/components/CommitteeMatchupCreator';
 import TripleThreatLineupSubmission from '@/components/TripleThreatLineupSubmission';
 import FixtureSubstitutionModal from '@/components/FixtureSubstitutionModal';
+import { FixtureResultStatusBadge, FixtureResultStatusBanner } from '@/components/FixtureResultStatus';
 import { fetchWithTokenRefresh } from '@/lib/token-refresh';
 import AuthGuard from '@/components/auth/AuthGuard';
 import {
@@ -29,6 +30,7 @@ import {
   SubstitutionPlayerInfo,
 } from '@/lib/tournament/fixture-substitution';
 import { formatFixtureShareText } from '@/lib/tournament/fixture-share';
+import { resolveFixtureResultStatus } from '@/lib/tournament/fixture-permissions';
 
 interface Matchup {
   id: number;
@@ -931,6 +933,13 @@ export default function CommitteeFixtureDetailPage() {
     (fixtureDisplayStatus === 'in_progress' ||
       fixtureDisplayStatus === 'active' ||
       fixture.round_status === 'active');
+  const resultStatus = resolveFixtureResultStatus({
+    fixtureStatus: fixture.status,
+    result: fixture.result,
+    homeScore: fixture.home_score,
+    awayScore: fixture.away_score,
+    matchups,
+  });
 
   return (
     <AuthGuard requiredRole="committee_admin">
@@ -1005,6 +1014,9 @@ export default function CommitteeFixtureDetailPage() {
                   </span>
                 </>
               )}
+
+              <span>•</span>
+              <FixtureResultStatusBadge status={resultStatus} compact />
             </div>
           </div>
         </div>
@@ -1047,22 +1059,26 @@ export default function CommitteeFixtureDetailPage() {
                 <div className="text-3xl font-black text-slate-800 tracking-tight">
                   {fixture.home_score ?? '-'} : {fixture.away_score ?? '-'}
                 </div>
-                {isTripleThreat && (
+                {resultStatus.state === 'draft' ? (
+                  <div className="text-[10px] font-mono font-extrabold text-amber-700 uppercase tracking-wider mt-0.5">
+                    Draft Score (Not Submitted)
+                  </div>
+                ) : isTripleThreat ? (
                   <div className="text-[10px] font-mono font-extrabold text-amber-600 uppercase tracking-wider mt-0.5">
                     Matchday Points
                   </div>
-                )}
+                ) : null}
                 {fixture.clean_sweep_winner && (
                   <div className="mt-1 px-2 py-0.5 rounded-full text-[9px] font-black bg-amber-100 text-amber-800 border border-amber-300">
                     🔥 Clean Sweep (+1 Pt)
                   </div>
                 )}
-                {isTripleThreat && (fixture.home_points_difference !== undefined) && (
+                {isTripleThreat && resultStatus.state === 'submitted' && (fixture.home_points_difference !== undefined) && (
                   <div className="text-[10px] font-mono font-bold text-slate-500 mt-1">
                     GD: {(fixture.home_points_difference ?? 0) > 0 ? `+${fixture.home_points_difference}` : (fixture.home_points_difference ?? 0)} vs {(fixture.away_points_difference ?? 0) > 0 ? `+${fixture.away_points_difference}` : (fixture.away_points_difference ?? 0)}
                   </div>
                 )}
-                <div className="mt-1">
+                <div className="mt-1.5 flex flex-wrap items-center justify-center gap-1">
                   <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold font-mono uppercase ${
                     isFixtureCompleted ? 'bg-blue-50 text-blue-700 border border-blue-200' :
                     isFixtureCancelled ? 'bg-rose-50 text-rose-700 border border-rose-200' :
@@ -1072,6 +1088,7 @@ export default function CommitteeFixtureDetailPage() {
                   }`}>
                     {isFixtureCompleted ? 'completed' : isFixtureCancelled ? 'cancelled' : isFixturePaused ? 'paused' : isFixtureActive ? 'active' : fixture.status}
                   </span>
+                  <FixtureResultStatusBadge status={resultStatus} compact />
                 </div>
                 {matchups.length === 0 && fixture.status !== 'completed' && (
                   isTripleThreat ? (
@@ -1116,6 +1133,28 @@ export default function CommitteeFixtureDetailPage() {
                 <p className="text-xs font-mono uppercase tracking-wider text-slate-400">Away Team</p>
               </div>
             </div>
+
+            {(resultStatus.state === 'draft' || resultStatus.state === 'submitted') && (
+              <FixtureResultStatusBanner
+                className="mb-4"
+                status={resultStatus}
+                customDescription={
+                  resultStatus.state === 'draft'
+                    ? 'A team saved draft scores, but this fixture has NOT been officially submitted or counted in the standings/player stats yet. Click Review & Submit Draft, select Man of the Match, and click Save Changes to submit.'
+                    : undefined
+                }
+                actionLabel={
+                  resultStatus.state === 'draft' && !isEditMode && matchups.length > 0
+                    ? 'Review & Submit Draft'
+                    : undefined
+                }
+                onAction={
+                  resultStatus.state === 'draft' && !isEditMode && matchups.length > 0
+                    ? () => setIsEditMode(true)
+                    : undefined
+                }
+              />
+            )}
 
             {/* MOTM Banner */}
             {displayMotmName ? (
@@ -1199,7 +1238,10 @@ export default function CommitteeFixtureDetailPage() {
           {/* Matchups */}
           <div className="console-card bg-white border border-slate-200/60 rounded-3xl p-6 shadow-sm">
             <div className="flex flex-wrap justify-between items-center gap-3 mb-6">
-              <h3 className="text-lg font-black text-gray-900 tracking-tight">Individual Matchups</h3>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h3 className="text-lg font-black text-gray-900 tracking-tight">Individual Matchups</h3>
+                <FixtureResultStatusBadge status={resultStatus} compact />
+              </div>
               {!isEditMode && (
                 <div className="flex flex-wrap items-center gap-2">
                   {(matchups.length > 0 || isTripleThreat) && (
@@ -1230,9 +1272,13 @@ export default function CommitteeFixtureDetailPage() {
                   {matchups.length > 0 && (
                     <button
                       onClick={() => setIsEditMode(true)}
-                      className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold font-mono uppercase tracking-wider rounded-xl transition-all shadow-sm flex items-center gap-1.5 cursor-pointer"
+                      className={`px-3.5 py-2 text-white text-xs font-bold font-mono uppercase tracking-wider rounded-xl transition-all shadow-sm flex items-center gap-1.5 cursor-pointer ${
+                        resultStatus.state === 'draft'
+                          ? 'bg-amber-600 hover:bg-amber-700'
+                          : 'bg-slate-800 hover:bg-slate-700'
+                      }`}
                     >
-                      <Pencil className="w-3.5 h-3.5" /> Edit Results
+                      <Pencil className="w-3.5 h-3.5" /> {resultStatus.state === 'draft' ? 'Review & Submit Draft' : 'Edit Results'}
                     </button>
                   )}
                 </div>

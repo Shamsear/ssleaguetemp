@@ -64,3 +64,93 @@ export function resolveTeamFixtureActionPermissions(
       isAdmin || (phase === 'result_entry' && !isFixtureClosed && (isHomeTeam || isAwayTeam)),
   };
 }
+
+export type FixtureResultState = 'submitted' | 'draft' | 'cancelled' | 'pending';
+
+export interface FixtureResultStatusInput {
+  fixtureStatus?: string | null;
+  result?: string | null;
+  homeScore?: number | null;
+  awayScore?: number | null;
+  matchups?: Array<{
+    home_goals?: number | null;
+    away_goals?: number | null;
+  }>;
+}
+
+export interface FixtureResultStatusInfo {
+  state: FixtureResultState;
+  shortLabel: string;
+  label: string;
+  description: string;
+  hasAnyScores: boolean;
+}
+
+/**
+ * Distinguishes officially submitted results (`completed`/`finalized`/`closed`) from
+ * unsubmitted draft results saved via `draft-results` (`scheduled`/`active` with saved scores),
+ * cancelled/null fixtures, and unscored pending fixtures.
+ */
+export function resolveFixtureResultStatus(
+  input: FixtureResultStatusInput
+): FixtureResultStatusInfo {
+  const statusLower = String(input.fixtureStatus || '').toLowerCase();
+  const resultLower = String(input.result || '').toLowerCase();
+
+  const isCancelled = statusLower === 'cancelled' || resultLower === 'null';
+  const isSubmitted = ['completed', 'finalized', 'closed'].includes(statusLower);
+  const hasMatchupScores =
+    Array.isArray(input.matchups) &&
+    input.matchups.some(
+      (m) =>
+        m.home_goals !== null &&
+        m.home_goals !== undefined &&
+        m.away_goals !== null &&
+        m.away_goals !== undefined
+    );
+  const hasFixtureScores =
+    input.homeScore !== null &&
+    input.homeScore !== undefined &&
+    input.awayScore !== null &&
+    input.awayScore !== undefined;
+  const hasAnyScores = hasMatchupScores || hasFixtureScores;
+
+  if (isCancelled) {
+    return {
+      state: 'cancelled',
+      shortLabel: 'Declared Null',
+      label: 'Declared Null / Cancelled',
+      description: 'This match has been declared null / cancelled.',
+      hasAnyScores,
+    };
+  }
+
+  if (isSubmitted) {
+    return {
+      state: 'submitted',
+      shortLabel: 'Submitted',
+      label: 'Result Submitted (Official)',
+      description: 'Final result has been submitted and counted in the points table.',
+      hasAnyScores,
+    };
+  }
+
+  if (hasAnyScores) {
+    return {
+      state: 'draft',
+      shortLabel: 'Draft Only',
+      label: 'Saved as Draft (Not Submitted)',
+      description:
+        'Scores are saved as a draft only and are NOT counted in the points table yet. Select Man of the Match and click Save Results to submit.',
+      hasAnyScores,
+    };
+  }
+
+  return {
+    state: 'pending',
+    shortLabel: 'Pending',
+    label: 'Awaiting Result',
+    description: 'Match scores have not been entered yet.',
+    hasAnyScores: false,
+  };
+}
