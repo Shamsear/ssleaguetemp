@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getTournamentDb } from '@/lib/neon/tournament-config';
 import { neon } from '@neondatabase/serverless';
-import { resolveFixtureStandingsOutcome, resolveTripleThreatMode } from '@/lib/tournament/triple-threat-engine';
+import {
+  buildTripleThreatKnockoutBracket,
+  resolveFixtureStandingsOutcome,
+  resolveTripleThreatMode,
+  TripleThreatKnockoutFixtureInput,
+} from '@/lib/tournament/triple-threat-engine';
 
 export async function GET(
   request: NextRequest,
@@ -141,9 +146,10 @@ export async function GET(
       matchupsByFixture.set(m.fixture_id, arr);
     });
 
-    // 5. Build Matches list
+    // 5. Build Matches list (group stage vs knockout separated)
     const matchdaysSet = new Set<number>();
     const matchesList: any[] = [];
+    const knockoutFixturesList: TripleThreatKnockoutFixtureInput[] = [];
 
     // Tracking for group standings and team breakdown
     interface TeamStatsRecord {
@@ -190,11 +196,11 @@ export async function GET(
 
     fixtures.forEach((f: any) => {
       const md = f.round_number || 1;
-      matchdaysSet.add(md);
-
       const homeName = (f.home_team_name || teamIdToName.get(f.home_team_id) || '').trim().toUpperCase();
       const awayName = (f.away_team_name || teamIdToName.get(f.away_team_id) || '').trim().toUpperCase();
-      const grp = (f.group_name || groupMap.get(f.home_team_id) || '').replace(/group\s*/i, '').trim().toUpperCase();
+      const grp = f.knockout_round
+        ? ''
+        : (f.group_name || groupMap.get(f.home_team_id) || '').replace(/group\s*/i, '').trim().toUpperCase();
 
       const fMatchups = matchupsByFixture.get(f.id) || [];
 
@@ -255,27 +261,54 @@ export async function GET(
       if (f.home_points_earned !== null && f.away_points_earned !== null && isCompleted) {
         hp = Number(f.home_points_earned);
         ap = Number(f.away_points_earned);
+      } else if (f.knockout_round && !hasAnyScore && isCompleted) {
+        hp = Number(f.home_score ?? 0);
+        ap = Number(f.away_score ?? 0);
       }
 
+      const knockoutScored = Boolean(f.knockout_round && (hasAnyScore || isCompleted));
       const matchObj = {
         id: f.id,
         md,
         group: grp,
         home: homeName,
         away: awayName,
-        hp: hasAnyScore ? hp : null,
-        ap: hasAnyScore ? ap : null,
+        hp: hasAnyScore || knockoutScored ? hp : null,
+        ap: hasAnyScore || knockoutScored ? ap : null,
         hb,
         ab,
-        status: isCompleted ? 'FT' : isLive ? 'LIVE' : 'UPCOMING',
+        status: (isCompleted ? 'FT' : isLive ? 'LIVE' : 'UPCOMING') as 'FT' | 'LIVE' | 'UPCOMING',
         done: isCompleted ? 1 : 0,
         modes: modesArr,
       };
 
+      if (f.knockout_round) {
+        knockoutFixturesList.push({
+          id: String(f.id),
+          roundNumber: md,
+          matchNumber: Number(f.match_number || 1),
+          leg: f.leg || null,
+          knockoutRound: String(f.knockout_round),
+          home: homeName,
+          away: awayName,
+          hp: matchObj.hp,
+          ap: matchObj.ap,
+          hb,
+          ab,
+          homePenaltyGoals: Number(f.home_penalty_goals || 0),
+          awayPenaltyGoals: Number(f.away_penalty_goals || 0),
+          status: matchObj.status,
+          done: matchObj.done,
+          modes: modesArr,
+        });
+        return;
+      }
+
+      matchdaysSet.add(md);
       matchesList.push(matchObj);
 
       // Accumulate Standings & Breakdown if completed (group stage only)
-      if (hasAnyScore && homeName && awayName && !f.knockout_round) {
+      if (hasAnyScore && homeName && awayName) {
         const homeStat = teamStats.get(homeName);
         const awayStat = teamStats.get(awayName);
         const outcome = resolveFixtureStandingsOutcome({
@@ -425,141 +458,11 @@ export async function GET(
       });
     });
 
-    // 8. Knockout Bracket Projection or Actual Knockout Fixtures
-    // Top 2 from each group advance: A1, A2, B1, B2, C1, C2, D1, D2
-    const getSeedTeam = (groupLetter: string, pos: number) => {
-      const g = groupsArray.find(x => x.name === groupLetter);
-      return g?.standings?.[pos - 1]?.team || '';
-    };
-
-    const knockoutMatches = [
-      {
-        id: 'QF1',
-        stage: 'QUARTER-FINAL',
-        home: getSeedTeam('A', 1),
-        away: getSeedTeam('B', 2),
-        homeLabel: 'Group A #1',
-        awayLabel: 'Group B #2',
-        homeSeed: 'A1',
-        awaySeed: 'B2',
-        homeProjected: true,
-        awayProjected: true,
-        hp: null,
-        ap: null,
-        winner: null,
-        status: 'UPCOMING',
-        done: 0,
-        modes: []
-      },
-      {
-        id: 'QF2',
-        stage: 'QUARTER-FINAL',
-        home: getSeedTeam('C', 1),
-        away: getSeedTeam('D', 2),
-        homeLabel: 'Group C #1',
-        awayLabel: 'Group D #2',
-        homeSeed: 'C1',
-        awaySeed: 'D2',
-        homeProjected: true,
-        awayProjected: true,
-        hp: null,
-        ap: null,
-        winner: null,
-        status: 'UPCOMING',
-        done: 0,
-        modes: []
-      },
-      {
-        id: 'QF3',
-        stage: 'QUARTER-FINAL',
-        home: getSeedTeam('B', 1),
-        away: getSeedTeam('A', 2),
-        homeLabel: 'Group B #1',
-        awayLabel: 'Group A #2',
-        homeSeed: 'B1',
-        awaySeed: 'A2',
-        homeProjected: true,
-        awayProjected: true,
-        hp: null,
-        ap: null,
-        winner: null,
-        status: 'UPCOMING',
-        done: 0,
-        modes: []
-      },
-      {
-        id: 'QF4',
-        stage: 'QUARTER-FINAL',
-        home: getSeedTeam('D', 1),
-        away: getSeedTeam('C', 2),
-        homeLabel: 'Group D #1',
-        awayLabel: 'Group C #2',
-        homeSeed: 'D1',
-        awaySeed: 'C2',
-        homeProjected: true,
-        awayProjected: true,
-        hp: null,
-        ap: null,
-        winner: null,
-        status: 'UPCOMING',
-        done: 0,
-        modes: []
-      },
-      {
-        id: 'SF1',
-        stage: 'SEMI-FINAL',
-        home: '',
-        away: '',
-        homeLabel: 'Winner QF1',
-        awayLabel: 'Winner QF3',
-        homeSeed: 'W(QF1)',
-        awaySeed: 'W(QF3)',
-        homeProjected: false,
-        awayProjected: false,
-        hp: null,
-        ap: null,
-        winner: null,
-        status: 'UPCOMING',
-        done: 0,
-        modes: []
-      },
-      {
-        id: 'SF2',
-        stage: 'SEMI-FINAL',
-        home: '',
-        away: '',
-        homeLabel: 'Winner QF2',
-        awayLabel: 'Winner QF4',
-        homeSeed: 'W(QF2)',
-        awaySeed: 'W(QF4)',
-        homeProjected: false,
-        awayProjected: false,
-        hp: null,
-        ap: null,
-        winner: null,
-        status: 'UPCOMING',
-        done: 0,
-        modes: []
-      },
-      {
-        id: 'FINAL',
-        stage: 'FINAL',
-        home: '',
-        away: '',
-        homeLabel: 'Winner SF1',
-        awayLabel: 'Winner SF2',
-        homeSeed: 'W(SF1)',
-        awaySeed: 'W(SF2)',
-        homeProjected: false,
-        awayProjected: false,
-        hp: null,
-        ap: null,
-        winner: null,
-        status: 'UPCOMING',
-        done: 0,
-        modes: []
-      }
-    ];
+    // 8. Knockout Bracket (from actual knockout fixtures, or group-stage projection fallback)
+    const knockoutBracket = buildTripleThreatKnockoutBracket({
+      groups: groupsArray,
+      knockoutFixtures: knockoutFixturesList,
+    });
 
     const payload = {
       meta: {
@@ -567,7 +470,7 @@ export async function GET(
         title: tour.tournament_name || 'SS TRIPLE THREAT',
         tagline: 'Three Modes. One Champion.',
         footer: 'SS SUPER LEAGUE COMMITTEE',
-        stage: 'GROUP STAGE',
+        stage: knockoutBracket.hasActualFixtures ? 'KNOCKOUT STAGE' : 'GROUP STAGE',
         logo: '/triple-threat/assets/logo.png',
         bg: '/triple-threat/assets/background.png',
         pointsMode: 'TRIPLE THREAT',
@@ -585,9 +488,12 @@ export async function GET(
       breakdown: breakdownArray,
       matches: matchesList,
       knockout: {
-        groupDone: false,
-        champion: '',
-        matches: knockoutMatches
+        groupDone: matchesList.length > 0 && matchesList.every((m) => m.status === 'FT'),
+        champion: knockoutBracket.champion,
+        hasActualFixtures: knockoutBracket.hasActualFixtures,
+        summaryNote: knockoutBracket.summaryNote,
+        matches: knockoutBracket.matches,
+        legMatches: knockoutBracket.legMatches,
       }
     };
 

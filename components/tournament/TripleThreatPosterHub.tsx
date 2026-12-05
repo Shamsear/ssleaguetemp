@@ -67,8 +67,18 @@ export default function TripleThreatPosterHub({ tournamentId }: TripleThreatPost
       if (json.success && json.data) {
         setData(json.data);
 
-        // Find next pending matchday if available
-        if (json.data.matches && json.data.matches.length > 0) {
+        // Prefer active knockout stage when knockout fixtures exist, else next pending group matchday
+        const ko = json.data.knockout;
+        const koList = ko?.matches || [];
+        const activeKoPrefix = ko?.hasActualFixtures
+          ? ['QF', 'SF', 'FINAL'].find((prefix) =>
+              koList.some((m: any) => m.id.indexOf(prefix) === 0 && (m.home || m.away) && m.status !== 'FT')
+            )
+          : undefined;
+
+        if (activeKoPrefix) {
+          setFixtureMd(activeKoPrefix);
+        } else if (json.data.matches && json.data.matches.length > 0) {
           const next = json.data.matches.find((m: any) => m.status !== 'FT');
           if (next) {
             setFixtureMd(String(next.md));
@@ -179,13 +189,36 @@ export default function TripleThreatPosterHub({ tournamentId }: TripleThreatPost
     return <div className="logo ph">{ini}</div>;
   };
 
-  const KO_ROUNDS: Record<string, string> = { QF: 'Quarter-finals', SF: 'Semi-finals', FINAL: 'Final' };
+  const KO_ROUNDS: Record<string, string> = {
+    QF: 'Quarter-finals',
+    QF_L1: 'Quarter-finals',
+    QF_L2: 'Quarter-finals',
+    SF: 'Semi-finals',
+    SF_L1: 'Semi-finals',
+    SF_L2: 'Semi-finals',
+    FINAL: 'Final',
+  };
+  const KO_CHIPS: Record<string, string> = {
+    QF: 'Quarter-finals',
+    QF_L1: 'QF Leg 1',
+    QF_L2: 'QF Leg 2',
+    SF: 'Semi-finals',
+    SF_L1: 'SF Leg 1',
+    SF_L2: 'SF Leg 2',
+    FINAL: 'Final',
+  };
   const fixLabel = (md: string) => KO_ROUNDS[md] || ('Matchday ' + md);
+  const fixSubPrefix = (md: string) => (md.endsWith('_L1') ? 'LEG 1 · ' : md.endsWith('_L2') ? 'LEG 2 · ' : '');
   const mdList = () => {
     const mds: string[] = Array.from(new Set<string>(matches.map((m: any) => String(m.md)))).filter(Boolean).sort((a, b) => Number(a) - Number(b));
     const ko = (knockout && knockout.matches) || [];
-    Object.keys(KO_ROUNDS).forEach((k) => {
-      if (ko.some((m: any) => m.id.indexOf(k) === 0 && (m.home || m.away))) mds.push(k);
+    const legMap = (knockout && knockout.legMatches) || {};
+    (['QF', 'SF', 'FINAL'] as const).forEach((k) => {
+      if (ko.some((m: any) => m.id.indexOf(k) === 0 && (m.home || m.away))) {
+        mds.push(k);
+        if (legMap[`${k}_L1`]?.length) mds.push(`${k}_L1`);
+        if (legMap[`${k}_L2`]?.length) mds.push(`${k}_L2`);
+      }
     });
     return mds;
   };
@@ -302,7 +335,7 @@ export default function TripleThreatPosterHub({ tournamentId }: TripleThreatPost
                       : 'bg-[#0d1109] text-slate-400 hover:text-white border border-white/10'
                   }`}
                 >
-                  {KO_ROUNDS[k] ? KO_ROUNDS[k] : `MD ${k}`}
+                  {KO_CHIPS[k] ? KO_CHIPS[k] : `MD ${k}`}
                 </button>
               ))}
             </div>
@@ -627,7 +660,7 @@ export default function TripleThreatPosterHub({ tournamentId }: TripleThreatPost
                     Road to <span>Final</span>
                   </h2>
                   <div className="rule-line"></div>
-                  <div className="pill-note">Live Projection / Knockouts</div>
+                  <div className="pill-note">{knockout?.hasActualFixtures ? 'Live Knockouts' : 'Live Projection / Knockouts'}</div>
                 </div>
 
                 <div className="rf-sum4">
@@ -640,7 +673,7 @@ export default function TripleThreatPosterHub({ tournamentId }: TripleThreatPost
                 </div>
                 <div className="rf-top">TOP 2 FROM EACH GROUP QUALIFY</div>
                 <div className="rf-note">
-                  Quarter-finals: A1 v B2 · C1 v D2 · B1 v A2 · D1 v C2
+                  {knockout?.summaryNote || 'Quarter-finals: A1 v D2 · B1 v C2 · C1 v B2 · D1 v A2'}
                 </div>
 
                 {/* Knockout Bracket Grid */}
@@ -798,10 +831,13 @@ export default function TripleThreatPosterHub({ tournamentId }: TripleThreatPost
               <section id="v-fixtures">
                 {(() => {
                   const isKo = !!KO_ROUNDS[fixtureMd];
+                  const isKoLeg = fixtureMd.endsWith('_L1') || fixtureMd.endsWith('_L2');
                   const roundMatches = isKo
-                    ? ((knockout && knockout.matches) || []).filter(
-                        (m: any) => m.id.indexOf(fixtureMd) === 0
-                      )
+                    ? isKoLeg
+                      ? ((knockout && knockout.legMatches && knockout.legMatches[fixtureMd]) || [])
+                      : ((knockout && knockout.matches) || []).filter(
+                          (m: any) => m.id.indexOf(fixtureMd) === 0
+                        )
                     : matches.filter((m: any) => String(m.md) === fixtureMd);
 
                   const anyPlayed = roundMatches.some((m: any) => m.done > 0);
@@ -810,7 +846,7 @@ export default function TripleThreatPosterHub({ tournamentId }: TripleThreatPost
                     <>
                       <div className="fx-title">
                         <div className="fx-md">{fixLabel(fixtureMd)}</div>
-                        <div className="fx-sub">{anyPlayed ? 'RESULTS' : 'FIXTURES'}</div>
+                        <div className="fx-sub">{`${fixSubPrefix(fixtureMd)}${anyPlayed ? 'RESULTS' : 'FIXTURES'}`}</div>
                       </div>
 
                       <div className="fx-wrap">
@@ -842,15 +878,18 @@ export default function TripleThreatPosterHub({ tournamentId }: TripleThreatPost
                                         {m.away ? renderLogo(m.away) : <div className="logo ph">?</div>}
                                       </div>
                                     </div>
-                                    {played && m.modes && (
+                                    {played && m.modes && m.modes.length > 0 && (
                                       <div className="fx-mline">
                                         {m.modes
                                           .map((x: any) => `${x.label.replace('SINGLE', 'SOLO')} ${x.h === null ? '–' : `${x.h}-${x.a}`}`)
                                           .join('  ·  ')}
-                                        {(m.hb || m.ab) && (
+                                        {(m.hb || m.ab) ? (
                                           <b> ⭐ +{m.hb || m.ab} BONUS</b>
-                                        )}
+                                        ) : null}
                                       </div>
+                                    )}
+                                    {played && (!m.modes || m.modes.length === 0) && m.legSummary && (
+                                      <div className="fx-mline">{m.legSummary}</div>
                                     )}
                                   </div>
                                 );

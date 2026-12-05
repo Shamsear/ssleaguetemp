@@ -1518,3 +1518,316 @@ export function resolveFixtureStandingsOutcome(fixture: {
     draw,
   };
 }
+
+export interface TripleThreatKnockoutModeScore {
+  key: string;
+  label: string;
+  h: number | null;
+  a: number | null;
+  hp: number | null;
+  ap: number | null;
+}
+
+export interface TripleThreatKnockoutFixtureInput {
+  id: string;
+  roundNumber: number;
+  matchNumber: number;
+  leg?: string | null;
+  knockoutRound: string;
+  home: string;
+  away: string;
+  hp: number | null;
+  ap: number | null;
+  hb: number;
+  ab: number;
+  homePenaltyGoals?: number;
+  awayPenaltyGoals?: number;
+  status: 'FT' | 'LIVE' | 'UPCOMING';
+  done: number;
+  modes: TripleThreatKnockoutModeScore[];
+}
+
+export interface TripleThreatKnockoutMatch {
+  id: string;
+  stage: 'QUARTER-FINAL' | 'SEMI-FINAL' | 'FINAL';
+  home: string;
+  away: string;
+  homeLabel: string;
+  awayLabel: string;
+  homeSeed: string;
+  awaySeed: string;
+  homeProjected: boolean;
+  awayProjected: boolean;
+  hp: number | null;
+  ap: number | null;
+  hb?: number;
+  ab?: number;
+  winner: string | null;
+  status: 'FT' | 'LIVE' | 'UPCOMING';
+  done: number;
+  modes: TripleThreatKnockoutModeScore[];
+  legCount?: number;
+  legSummary?: string;
+}
+
+function normalizeKnockoutStage(knockoutRound: string): 'QF' | 'SF' | 'FINAL' | null {
+  const norm = String(knockoutRound || '').trim().toLowerCase().replace(/[-\s]+/g, '_');
+  if (norm === 'quarter_finals' || norm === 'quarter_final' || norm === 'qf') return 'QF';
+  if (norm === 'semi_finals' || norm === 'semi_final' || norm === 'sf') return 'SF';
+  if (norm === 'finals' || norm === 'final') return 'FINAL';
+  return null;
+}
+
+function legSortRank(leg?: string | null): number {
+  const norm = String(leg || '').trim().toLowerCase();
+  if (norm === 'first' || norm === '1') return 1;
+  if (norm === 'second' || norm === '2') return 2;
+  return 3;
+}
+
+/**
+ * Builds Triple Threat knockout bracket & leg-level poster entries from actual knockout fixtures,
+ * falling back to group-stage projections (A1 v D2, B1 v C2, C1 v B2, D1 v A2).
+ */
+export function buildTripleThreatKnockoutBracket(params: {
+  groups: Array<{ name: string; standings: Array<{ pos: number; team: string }> }>;
+  knockoutFixtures: TripleThreatKnockoutFixtureInput[];
+}) {
+  const { groups, knockoutFixtures } = params;
+
+  const getSeedTeam = (groupLetter: string, pos: number) => {
+    const g = groups.find((x) => x.name === groupLetter);
+    return g?.standings?.[pos - 1]?.team || '';
+  };
+
+  const teamSeedMap = new Map<string, string>();
+  groups.forEach((g) => {
+    g.standings.forEach((row) => {
+      if (row.team && row.pos <= 2) {
+        teamSeedMap.set(row.team.trim().toUpperCase(), `${g.name}${row.pos}`);
+      }
+    });
+  });
+
+  const stageFixtures: Record<'QF' | 'SF' | 'FINAL', TripleThreatKnockoutFixtureInput[]> = {
+    QF: [],
+    SF: [],
+    FINAL: [],
+  };
+
+  knockoutFixtures.forEach((f) => {
+    const st = normalizeKnockoutStage(f.knockoutRound);
+    if (st) stageFixtures[st].push(f);
+  });
+
+  const buildStageFromFixtures = (
+    stageKey: 'QF' | 'SF' | 'FINAL',
+    stageLabel: 'QUARTER-FINAL' | 'SEMI-FINAL' | 'FINAL'
+  ): TripleThreatKnockoutMatch[] => {
+    const rows = stageFixtures[stageKey];
+    if (rows.length === 0) return [];
+
+    const byMatch = new Map<number, TripleThreatKnockoutFixtureInput[]>();
+    rows.forEach((f) => {
+      const mNum = Number(f.matchNumber || 1);
+      const list = byMatch.get(mNum) || [];
+      list.push(f);
+      byMatch.set(mNum, list);
+    });
+
+    const sortedMatchNumbers = Array.from(byMatch.keys()).sort((a, b) => a - b);
+    return sortedMatchNumbers.map((mNum, idx) => {
+      const legs = [...(byMatch.get(mNum) || [])].sort(
+        (a, b) => legSortRank(a.leg) - legSortRank(b.leg) || a.roundNumber - b.roundNumber || a.id.localeCompare(b.id)
+      );
+      const anchor = legs[0];
+      const tieHome = anchor.home;
+      const tieAway = anchor.away;
+
+      let aggHome = 0;
+      let aggAway = 0;
+      let penHome = 0;
+      let penAway = 0;
+      let anyPlayed = false;
+      let anyLive = false;
+      const allCompleted = legs.length > 0 && legs.every((l) => l.status === 'FT');
+      const legScores: string[] = [];
+
+      legs.forEach((l, legIdx) => {
+        const played = l.done > 0 || l.status !== 'UPCOMING' || l.hp !== null || l.ap !== null;
+        const swapped = l.home !== tieHome && l.away === tieHome;
+        const hVal = Number(swapped ? l.ap ?? 0 : l.hp ?? 0);
+        const aVal = Number(swapped ? l.hp ?? 0 : l.ap ?? 0);
+        const phVal = Number(swapped ? l.awayPenaltyGoals ?? 0 : l.homePenaltyGoals ?? 0);
+        const paVal = Number(swapped ? l.homePenaltyGoals ?? 0 : l.awayPenaltyGoals ?? 0);
+
+        if (played) {
+          anyPlayed = true;
+          aggHome += hVal;
+          aggAway += aVal;
+          penHome += phVal;
+          penAway += paVal;
+          legScores.push(`Leg ${legIdx + 1}: ${hVal}-${aVal}`);
+        }
+        if (l.status === 'LIVE') anyLive = true;
+      });
+
+      const status: 'FT' | 'LIVE' | 'UPCOMING' = allCompleted
+        ? 'FT'
+        : anyLive || anyPlayed
+        ? 'LIVE'
+        : 'UPCOMING';
+      const done = anyPlayed || allCompleted ? 1 : 0;
+
+      let winner: string | null = null;
+      if (allCompleted) {
+        if (aggHome > aggAway) winner = tieHome;
+        else if (aggAway > aggHome) winner = tieAway;
+        else if (penHome > penAway) winner = tieHome;
+        else if (penAway > penHome) winner = tieAway;
+      }
+
+      const id = stageKey === 'FINAL' ? 'FINAL' : `${stageKey}${idx + 1}`;
+      const homeSeed = teamSeedMap.get(tieHome.trim().toUpperCase()) || '';
+      const awaySeed = teamSeedMap.get(tieAway.trim().toUpperCase()) || '';
+
+      return {
+        id,
+        stage: stageLabel,
+        home: tieHome,
+        away: tieAway,
+        homeLabel: tieHome,
+        awayLabel: tieAway,
+        homeSeed,
+        awaySeed,
+        homeProjected: false,
+        awayProjected: false,
+        hp: done ? aggHome : null,
+        ap: done ? aggAway : null,
+        hb: legs.length === 1 ? anchor.hb : 0,
+        ab: legs.length === 1 ? anchor.ab : 0,
+        winner,
+        status,
+        done,
+        modes: legs.length === 1 ? anchor.modes : [],
+        legCount: legs.length,
+        legSummary: legScores.length > 0 ? legScores.join('  ·  ') : undefined,
+      };
+    });
+  };
+
+  const actualQFs = buildStageFromFixtures('QF', 'QUARTER-FINAL');
+  const defaultQFSpecs: Array<[string, number, string, number]> = [
+    ['A', 1, 'D', 2],
+    ['B', 1, 'C', 2],
+    ['C', 1, 'B', 2],
+    ['D', 1, 'A', 2],
+  ];
+  const qfMatches: TripleThreatKnockoutMatch[] =
+    actualQFs.length > 0
+      ? actualQFs
+      : defaultQFSpecs.map(([g1, p1, g2, p2], idx) => ({
+          id: `QF${idx + 1}`,
+          stage: 'QUARTER-FINAL',
+          home: getSeedTeam(g1, p1),
+          away: getSeedTeam(g2, p2),
+          homeLabel: `Group ${g1} #${p1}`,
+          awayLabel: `Group ${g2} #${p2}`,
+          homeSeed: `${g1}${p1}`,
+          awaySeed: `${g2}${p2}`,
+          homeProjected: true,
+          awayProjected: true,
+          hp: null,
+          ap: null,
+          winner: null,
+          status: 'UPCOMING',
+          done: 0,
+          modes: [],
+        }));
+
+  const qfById = new Map(qfMatches.map((m) => [m.id, m]));
+  const actualSFs = buildStageFromFixtures('SF', 'SEMI-FINAL');
+  const sfMatches: TripleThreatKnockoutMatch[] =
+    actualSFs.length > 0
+      ? actualSFs
+      : [
+          ['QF1', 'QF3', 'SF1'],
+          ['QF2', 'QF4', 'SF2'],
+        ].map(([leftId, rightId, sfId]) => {
+          const leftWinner = qfById.get(leftId)?.winner || '';
+          const rightWinner = qfById.get(rightId)?.winner || '';
+          return {
+            id: sfId,
+            stage: 'SEMI-FINAL',
+            home: leftWinner,
+            away: rightWinner,
+            homeLabel: `Winner ${leftId}`,
+            awayLabel: `Winner ${rightId}`,
+            homeSeed: `W(${leftId})`,
+            awaySeed: `W(${rightId})`,
+            homeProjected: false,
+            awayProjected: false,
+            hp: null,
+            ap: null,
+            winner: null,
+            status: 'UPCOMING',
+            done: 0,
+            modes: [],
+          };
+        });
+
+  const sfById = new Map(sfMatches.map((m) => [m.id, m]));
+  const actualFinal = buildStageFromFixtures('FINAL', 'FINAL');
+  const finalMatch: TripleThreatKnockoutMatch =
+    actualFinal[0] || {
+      id: 'FINAL',
+      stage: 'FINAL',
+      home: sfById.get('SF1')?.winner || '',
+      away: sfById.get('SF2')?.winner || '',
+      homeLabel: 'Winner SF1',
+      awayLabel: 'Winner SF2',
+      homeSeed: 'W(SF1)',
+      awaySeed: 'W(SF2)',
+      homeProjected: false,
+      awayProjected: false,
+      hp: null,
+      ap: null,
+      winner: null,
+      status: 'UPCOMING',
+      done: 0,
+      modes: [],
+    };
+
+  const legMatches: Record<string, TripleThreatKnockoutFixtureInput[]> = {};
+  const addStageLegs = (stageKey: 'QF' | 'SF') => {
+    const rows = stageFixtures[stageKey];
+    const hasLeg1 = rows.some((r) => legSortRank(r.leg) === 1);
+    const hasLeg2 = rows.some((r) => legSortRank(r.leg) === 2);
+    if (hasLeg1 && hasLeg2) {
+      legMatches[`${stageKey}_L1`] = rows
+        .filter((r) => legSortRank(r.leg) === 1)
+        .sort((a, b) => a.matchNumber - b.matchNumber);
+      legMatches[`${stageKey}_L2`] = rows
+        .filter((r) => legSortRank(r.leg) === 2)
+        .sort((a, b) => a.matchNumber - b.matchNumber);
+    }
+  };
+  addStageLegs('QF');
+  addStageLegs('SF');
+
+  const qfSeeds = qfMatches.map((m) =>
+    m.homeSeed && m.awaySeed ? `${m.homeSeed} v ${m.awaySeed}` : `${m.home} v ${m.away}`
+  );
+  const summaryNote =
+    qfSeeds.length > 0
+      ? `Quarter-finals: ${qfSeeds.join(' · ')}`
+      : 'Quarter-finals: A1 v D2 · B1 v C2 · C1 v B2 · D1 v A2';
+
+  return {
+    hasActualFixtures: knockoutFixtures.length > 0,
+    champion: finalMatch.status === 'FT' && finalMatch.winner ? finalMatch.winner : '',
+    summaryNote,
+    matches: [...qfMatches, ...sfMatches, finalMatch],
+    legMatches,
+  };
+}
