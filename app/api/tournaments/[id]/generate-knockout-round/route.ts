@@ -170,11 +170,11 @@ export async function POST(
           scheduled_date: start_date || null,
         });
 
-        // Away leg
+        // Away leg (next round number)
         fixturesToCreate.push({
           tournament_id: tournamentId,
           season_id: tournament.season_id,
-          round_number,
+          round_number: round_number + 1,
           match_number: idx + 1,
           home_team_id: pair.away.team_id,
           home_team_name: pair.away.team_name,
@@ -260,9 +260,15 @@ export async function POST(
       `;
     }
 
-    // Ensure round_deadlines entries exist for generated knockout rounds
-    const uniqueKnockoutLegs = [...new Set(fixturesToCreate.map(f => f.leg))];
-    for (const leg of uniqueKnockoutLegs) {
+    // Ensure round_deadlines entries exist for each generated (round_number, leg)
+    const roundLegPairs = new Map<string, { roundNumber: number; leg: string }>();
+    for (const f of fixturesToCreate) {
+      roundLegPairs.set(`${f.round_number}:${f.leg}`, {
+        roundNumber: f.round_number,
+        leg: f.leg,
+      });
+    }
+    for (const { roundNumber, leg } of roundLegPairs.values()) {
       await sql`
         INSERT INTO round_deadlines (
           tournament_id,
@@ -278,7 +284,7 @@ export async function POST(
         ) VALUES (
           ${tournamentId},
           ${tournament.season_id},
-          ${round_number},
+          ${roundNumber},
           ${leg},
           '09:00',
           '19:00',

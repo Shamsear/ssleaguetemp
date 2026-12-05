@@ -112,7 +112,59 @@ describe('knockout generation routes', () => {
     expect(fixtureInserts[0].values[13]).toBe('first');
   });
 
-  it('generate-knockout joins tournament_settings, supplies fixture id and string legs, and returns fixtures_created', async () => {
+  it('generate-knockout-round assigns round_number + 1 to 2nd leg fixtures and round_deadlines in two_leg mode', async () => {
+    const teams = Array.from({ length: 8 }, (_, idx) => ({
+      team_id: `SSPSLT000${idx + 1}`,
+      team_name: `Team ${idx + 1}`,
+      seed: idx + 1,
+    }));
+
+    const req = new NextRequest('http://localhost/api/tournaments/sspsls19_triple_threat/generate-knockout-round', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        knockout_round: 'quarter_finals',
+        round_number: 7,
+        num_teams: 8,
+        knockout_format: 'two_leg',
+        scoring_system: 'triple_threat',
+        matchup_mode: 'manual',
+        pairing_method: 'standard',
+        teams,
+        start_date: '2026-12-05',
+      }),
+    });
+
+    const res = await generateKnockoutRound(req, {
+      params: Promise.resolve({ id: 'sspsls19_triple_threat' }),
+    });
+    const data = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(data.success).toBe(true);
+    expect(data.fixtures_created).toBe(8);
+
+    const fixtureInserts = executedQueries.filter(q => q.sql.includes('INSERT INTO fixtures'));
+    expect(fixtureInserts).toHaveLength(8);
+    expect(fixtureInserts.map(q => [q.values[0], q.values[3], q.values[13]])).toEqual([
+      ['sspsls19_triple_threat_ko_r7_m1_first', 7, 'first'],
+      ['sspsls19_triple_threat_ko_r8_m1_second', 8, 'second'],
+      ['sspsls19_triple_threat_ko_r7_m2_first', 7, 'first'],
+      ['sspsls19_triple_threat_ko_r8_m2_second', 8, 'second'],
+      ['sspsls19_triple_threat_ko_r7_m3_first', 7, 'first'],
+      ['sspsls19_triple_threat_ko_r8_m3_second', 8, 'second'],
+      ['sspsls19_triple_threat_ko_r7_m4_first', 7, 'first'],
+      ['sspsls19_triple_threat_ko_r8_m4_second', 8, 'second'],
+    ]);
+
+    const deadlineInserts = executedQueries.filter(q => q.sql.includes('INSERT INTO round_deadlines'));
+    expect(deadlineInserts.map(q => [q.values[2], q.values[3]])).toEqual([
+      [7, 'first'],
+      [8, 'second'],
+    ]);
+  });
+
+  it('generate-knockout joins tournament_settings, supplies fixture id, increments 2nd leg round_number, and returns fixtures_created', async () => {
     mockQualifiers = [
       { team_id: 'T1', team_name: 'Team 1', group_name: 'A', group_position: 1 },
       { team_id: 'T2', team_name: 'Team 2', group_name: 'A', group_position: 2 },
@@ -148,12 +200,17 @@ describe('knockout generation routes', () => {
 
     const fixtureInserts = executedQueries.filter(q => q.sql.includes('INSERT INTO fixtures'));
     expect(fixtureInserts).toHaveLength(4);
-    expect(fixtureInserts.map(q => q.values[0])).toEqual([
-      'sspsls19_triple_threat_ko_r7_m1_first',
-      'sspsls19_triple_threat_ko_r7_m1_second',
-      'sspsls19_triple_threat_ko_r7_m2_first',
-      'sspsls19_triple_threat_ko_r7_m2_second',
+    expect(fixtureInserts.map(q => [q.values[0], q.values[7], q.values[9]])).toEqual([
+      ['sspsls19_triple_threat_ko_r7_m1_first', 7, 'first'],
+      ['sspsls19_triple_threat_ko_r8_m1_second', 8, 'second'],
+      ['sspsls19_triple_threat_ko_r7_m2_first', 7, 'first'],
+      ['sspsls19_triple_threat_ko_r8_m2_second', 8, 'second'],
     ]);
-    expect(fixtureInserts.map(q => q.values[9])).toEqual(['first', 'second', 'first', 'second']);
+
+    const deadlineInserts = executedQueries.filter(q => q.sql.includes('INSERT INTO round_deadlines'));
+    expect(deadlineInserts.map(q => [q.values[2], q.values[3]])).toEqual([
+      [7, 'first'],
+      [8, 'second'],
+    ]);
   });
 });

@@ -265,11 +265,12 @@ export async function POST(
                 const dayOffset = Math.floor(i / 2) * 3 + (legNum === 2 ? 7 : 0);
                 scheduledDate.setDate(scheduledDate.getDate() + dayOffset);
 
-                // For 2-legged ties, swap home/away for second leg
+                // For 2-legged ties, swap home/away and increment round_number for second leg
                 const homeTeam = (legsToCreate === 2 && legNum === 2) ? pairing.away : pairing.home;
                 const awayTeam = (legsToCreate === 2 && legNum === 2) ? pairing.home : pairing.away;
                 const legLabel = legNum === 2 ? 'second' : 'first';
-                const fixtureId = `${tournamentId}_ko_r${currentRound}_m${i + 1}_${legLabel}`;
+                const roundNumberForLeg = currentRound + (legNum - 1);
+                const fixtureId = `${tournamentId}_ko_r${roundNumberForLeg}_m${i + 1}_${legLabel}`;
 
                 const result = await sql`
           INSERT INTO fixtures (
@@ -293,7 +294,7 @@ export async function POST(
             ${homeTeam.team_name},
             ${awayTeam.team_id},
             ${awayTeam.team_name},
-            ${currentRound},
+            ${roundNumberForLeg},
             ${i + 1},
             ${legLabel},
             ${currentKnockoutRound},
@@ -312,6 +313,7 @@ export async function POST(
                 createdFixtures.push({
                     id: actualFixtureId,
                     round: currentKnockoutRound,
+                    round_number: roundNumberForLeg,
                     match_number: i + 1,
                     leg: legLabel,
                     knockout_format: actualKnockoutFormat,
@@ -324,9 +326,15 @@ export async function POST(
             }
         }
 
-        // Ensure round_deadlines entries exist for generated knockout fixtures
-        const uniqueKnockoutLegs = [...new Set(createdFixtures.map(f => f.leg))];
-        for (const leg of uniqueKnockoutLegs) {
+        // Ensure round_deadlines entries exist for each generated (round_number, leg)
+        const roundLegPairs = new Map<string, { roundNumber: number; leg: string }>();
+        for (const f of createdFixtures) {
+            roundLegPairs.set(`${f.round_number}:${f.leg}`, {
+                roundNumber: f.round_number,
+                leg: f.leg,
+            });
+        }
+        for (const { roundNumber, leg } of roundLegPairs.values()) {
             await sql`
                 INSERT INTO round_deadlines (
                     tournament_id,
@@ -342,7 +350,7 @@ export async function POST(
                 ) VALUES (
                     ${tournamentId},
                     ${tournament.season_id},
-                    ${currentRound},
+                    ${roundNumber},
                     ${leg},
                     '09:00',
                     '19:00',
