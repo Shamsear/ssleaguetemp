@@ -23,15 +23,16 @@ export async function POST(
             scoring_system
         } = body;
 
-        // Get tournament details
+        // Get tournament details (matchday_format lives on tournament_settings)
         const [tournament] = await sql`
       SELECT 
-        id, tournament_name, tournament_type, matchday_format, season_id,
-        has_group_stage, has_knockout_stage,
-        number_of_groups, teams_advancing_per_group,
-        playoff_teams
-      FROM tournaments
-      WHERE id = ${tournamentId}
+        t.id, t.tournament_name, t.tournament_type, ts.matchday_format, t.season_id,
+        t.has_group_stage, t.has_knockout_stage,
+        t.number_of_groups, t.teams_advancing_per_group,
+        t.playoff_teams
+      FROM tournaments t
+      LEFT JOIN tournament_settings ts ON t.id = ts.tournament_id
+      WHERE t.id = ${tournamentId}
       LIMIT 1
     `;
 
@@ -267,9 +268,12 @@ export async function POST(
                 // For 2-legged ties, swap home/away for second leg
                 const homeTeam = (legsToCreate === 2 && legNum === 2) ? pairing.away : pairing.home;
                 const awayTeam = (legsToCreate === 2 && legNum === 2) ? pairing.home : pairing.away;
+                const legLabel = legNum === 2 ? 'second' : 'first';
+                const fixtureId = `${tournamentId}_ko_r${currentRound}_m${i + 1}_${legLabel}`;
 
                 const result = await sql`
           INSERT INTO fixtures (
+            id,
             tournament_id, season_id,
             home_team_id, home_team_name,
             away_team_id, away_team_name,
@@ -282,6 +286,7 @@ export async function POST(
             status,
             created_at, updated_at
           ) VALUES (
+            ${fixtureId},
             ${tournamentId},
             ${tournament.season_id},
             ${homeTeam.team_id},
@@ -290,7 +295,7 @@ export async function POST(
             ${awayTeam.team_name},
             ${currentRound},
             ${i + 1},
-            ${legNum},
+            ${legLabel},
             ${currentKnockoutRound},
             ${actualKnockoutFormat},
             ${effectiveScoringSystem},
@@ -308,7 +313,7 @@ export async function POST(
                     id: actualFixtureId,
                     round: currentKnockoutRound,
                     match_number: i + 1,
-                    leg: legNum,
+                    leg: legLabel,
                     knockout_format: actualKnockoutFormat,
                     scoring_system: effectiveScoringSystem,
                     home_team: homeTeam.team_name,
@@ -320,7 +325,6 @@ export async function POST(
         }
 
         // Ensure round_deadlines entries exist for generated knockout fixtures
-        const isTripleThreat = tournament.tournament_type === 'triple_threat' || tournament.matchday_format === 'triple_threat' || knockout_format === 'triple_threat';
         const uniqueKnockoutLegs = [...new Set(createdFixtures.map(f => f.leg))];
         for (const leg of uniqueKnockoutLegs) {
             await sql`
@@ -354,6 +358,7 @@ export async function POST(
         return NextResponse.json({
             success: true,
             message: `Generated ${createdFixtures.length} knockout fixtures`,
+            fixtures_created: createdFixtures.length,
             knockout_structure: {
                 total_qualifiers: totalQualifiers,
                 rounds: knockoutRounds,

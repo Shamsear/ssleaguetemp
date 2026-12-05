@@ -44,11 +44,12 @@ export async function POST(
       );
     }
 
-    // Verify tournament exists
+    // Verify tournament exists (matchday_format lives on tournament_settings)
     const tournaments = await sql`
-      SELECT id, season_id, tournament_name, tournament_type, matchday_format
-      FROM tournaments
-      WHERE id = ${tournamentId}
+      SELECT t.id, t.season_id, t.tournament_name, t.tournament_type, ts.matchday_format
+      FROM tournaments t
+      LEFT JOIN tournament_settings ts ON t.id = ts.tournament_id
+      WHERE t.id = ${tournamentId}
     `;
 
     if (tournaments.length === 0) {
@@ -202,7 +203,7 @@ export async function POST(
           away_team_name: pair.away.team_name,
           knockout_round,
           knockout_format,
-          scoring_system,
+          scoring_system: effectiveScoring,
           matchup_mode,
           leg: 'first',
           status: 'scheduled',
