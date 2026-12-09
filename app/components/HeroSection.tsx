@@ -37,13 +37,13 @@ export default function HeroSection() {
       
       {/* Decorative Console Elements */}
       <div className="absolute top-0 right-0 p-4 font-mono text-[9px] text-slate-300 pointer-events-none select-none hidden sm:block">
-        LEAGUE_ID: [SS_SUPER_LEAGUE_17]
+        LEAGUE_ID: [SS_SUPER_LEAGUE_19]
       </div>
 
       <div className="max-w-3xl mx-auto text-center relative z-10 py-4">
         {/* Gaming active status tag */}
         <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/5 border border-amber-500/20 text-amber-800 text-[10px] font-mono font-bold uppercase tracking-wider mb-6">
-          <Swords className="w-3.5 h-3.5 text-[#D4AF37] animate-pulse" /> SS SUPER LEAGUE ONLINE // SEASON 17
+          <Swords className="w-3.5 h-3.5 text-[#D4AF37] animate-pulse" /> SS SUPER LEAGUE ONLINE // SEASON 19
         </div>
 
         {/* Hero title */}
