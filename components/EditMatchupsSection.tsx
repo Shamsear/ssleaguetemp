@@ -7,6 +7,7 @@ import { fetchWithTokenRefresh } from '@/lib/token-refresh';
 import {
   getTripleThreatModeDisplay,
   getTripleThreatSidePlayers,
+  isTripleThreatMatchMode,
   resolveTripleThreatMode,
 } from '@/lib/tournament/triple-threat-engine';
 
@@ -110,7 +111,7 @@ function EditMatchupsSection({
   const [isSaving, setIsSaving] = useState(false);
 
   const isTTEdit = useMemo(
-    () => isTT || draftMatchups.some((m) => Boolean(m.match_mode)),
+    () => isTT || draftMatchups.some((m) => isTripleThreatMatchMode(m.match_mode)),
     [isTT, draftMatchups]
   );
 

@@ -11,6 +11,7 @@ import { adminDb } from '@/lib/neon/admin-db-wrapper';
 import { syncPlayerStatsForSeason } from '@/lib/neon/sync-player-stats';
 import {
   calculateTripleThreatFixture,
+  isTripleThreatMatchMode,
   normalizeResultGoals,
   resolveTripleThreatMode,
 } from '@/lib/tournament/triple-threat-engine';
@@ -769,7 +770,7 @@ export async function PUT(
         fixtureMeta.knockout_format === 'triple_threat' ||
         String(fixtureMeta.id || '').toLowerCase().includes('triple_threat')
       )) ||
-      matchups.some((m: any) => Boolean(m?.match_mode))
+      matchups.some((m: any) => isTripleThreatMatchMode(m?.match_mode))
     );
 
     const normalizeSide = (m: any, side: 'home' | 'away') => {
@@ -778,7 +779,7 @@ export async function PUT(
       const namesRaw = isHome ? m.home_player_names : m.away_player_names;
       const fallbackId = String((isHome ? m.home_player_id : m.away_player_id) || '').trim();
       const fallbackName = String((isHome ? m.home_player_name : m.away_player_name) || '').trim();
-      const isCoop = resolveTripleThreatMode(m) === 'coop';
+      const isCoop = isTripleThreat && resolveTripleThreatMode(m) === 'coop';
 
       const ids: string[] = Array.isArray(idsRaw) && idsRaw.length > 0
         ? idsRaw.map((v: any) => String(v || '').trim()).filter(Boolean)

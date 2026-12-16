@@ -32,6 +32,7 @@ import {
   getTripleThreatModeDisplay,
   getTripleThreatSidePlayers,
   isRoundStartedFromDeadline,
+  isTripleThreatMatchMode,
   resolveTripleThreatMode,
 } from '@/lib/tournament/triple-threat-engine';
 import { formatFixtureShareText } from '@/lib/tournament/fixture-share';
@@ -492,7 +493,7 @@ export default function FixturePage() {
     const isTTMatchCard =
       (fixture as any)?.tournament_type === 'triple_threat' ||
       (fixture as any)?.matchday_format === 'triple_threat' ||
-      Boolean(matchup?.match_mode);
+      isTripleThreatMatchMode(matchup?.match_mode);
     const sideGoals = isHome ? matchup?.home_goals : matchup?.away_goals;
 
     if (!isMulti) {
@@ -2313,7 +2314,7 @@ export default function FixturePage() {
 
             {/* Triple Threat Action Buttons */}
             {(() => {
-              const isTTHeader = fixture?.tournament_type === 'triple_threat' || fixture?.matchday_format === 'triple_threat' || matchups.some(m => !!(m as any).match_mode);
+              const isTTHeader = fixture?.tournament_type === 'triple_threat' || fixture?.matchday_format === 'triple_threat' || matchups.some(m => isTripleThreatMatchMode((m as any).match_mode));
               if (!isTTHeader) return null;
 
               const effectiveHomeTT = getEffectiveTripleThreatLineup('home');
@@ -2971,7 +2972,7 @@ export default function FixturePage() {
                     const isTT = Boolean(
                       (fixture as any)?.tournament_type === 'triple_threat' ||
                       (fixture as any)?.matchday_format === 'triple_threat' ||
-                      matchups.some(m => !!(m as any).match_mode)
+                      matchups.some(m => isTripleThreatMatchMode((m as any).match_mode))
                     );
 
                     // Calculate scores based on tournament system
@@ -3220,7 +3221,7 @@ export default function FixturePage() {
                           <div className="flex items-center justify-between mb-3">
                             <div className="flex items-center gap-2">
                               {(() => {
-                                const isTTCard = (fixture as any)?.tournament_type === 'triple_threat' || (fixture as any)?.matchday_format === 'triple_threat' || !!(matchup as any).match_mode;
+                                const isTTCard = (fixture as any)?.tournament_type === 'triple_threat' || (fixture as any)?.matchday_format === 'triple_threat' || isTripleThreatMatchMode((matchup as any).match_mode);
                                 const modeMeta = isTTCard ? getTripleThreatModeDisplay(matchups as any[], matchup as any) : null;
                                 return (
                                   <>
@@ -3439,7 +3440,7 @@ export default function FixturePage() {
                     const isTT = Boolean(
                       (fixture as any)?.tournament_type === 'triple_threat' ||
                       (fixture as any)?.matchday_format === 'triple_threat' ||
-                      matchups.some(m => !!(m as any).match_mode)
+                      matchups.some(m => isTripleThreatMatchMode((m as any).match_mode))
                     );
 
                     // Calculate scores based on tournament system
@@ -3678,7 +3679,7 @@ export default function FixturePage() {
                               {swapMode && swapFirstIndex === idx && <span className="ml-2 text-cyan-600">(Selected)</span>}
                             </span>
                             {(() => {
-                              const isTTCard = isTT || !!(matchup as any).match_mode;
+                              const isTTCard = isTT || isTripleThreatMatchMode((matchup as any).match_mode);
                               const modeMeta = isTTCard ? getTripleThreatModeDisplay(matchups as any[], matchup as any) : null;
                               return isTTCard && modeMeta ? (
                                 <span className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-extrabold rounded-lg border ${modeMeta.badgeClass}`}>
@@ -5231,7 +5232,7 @@ export default function FixturePage() {
                                   Match #{matchup.position}
                                 </span>
                                 {(() => {
-                                  const isTTCard = (fixture as any)?.tournament_type === 'triple_threat' || (fixture as any)?.matchday_format === 'triple_threat' || !!(matchup as any).match_mode;
+                                  const isTTCard = (fixture as any)?.tournament_type === 'triple_threat' || (fixture as any)?.matchday_format === 'triple_threat' || isTripleThreatMatchMode((matchup as any).match_mode);
                                   const modeMeta = isTTCard ? getTripleThreatModeDisplay(matchups as any[], matchup as any) : null;
                                   if (!isTTCard || !modeMeta) return null;
                                   return (
@@ -5515,7 +5516,7 @@ export default function FixturePage() {
                                 Match #{matchup.position}
                               </span>
                               {(() => {
-                                const isTTCard = (fixture as any)?.tournament_type === 'triple_threat' || (fixture as any)?.matchday_format === 'triple_threat' || !!(matchup as any).match_mode;
+                                const isTTCard = (fixture as any)?.tournament_type === 'triple_threat' || (fixture as any)?.matchday_format === 'triple_threat' || isTripleThreatMatchMode((matchup as any).match_mode);
                                 const modeMeta = isTTCard ? getTripleThreatModeDisplay(matchups as any[], matchup as any) : null;
                                 if (!isTTCard || !modeMeta) return null;
                                 return (

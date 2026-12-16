@@ -1,4 +1,7 @@
-import { formatTripleThreatFixtureCopy } from './triple-threat-engine';
+import {
+  formatTripleThreatFixtureCopy,
+  isTripleThreatMatchMode,
+} from './triple-threat-engine';
 
 /**
  * Determine whether a fixture belongs to a Triple Threat tournament/format.
@@ -17,7 +20,7 @@ export function isTripleThreatFixture(
       fixture.matchday_format === 'triple_threat' ||
       fixture.knockout_format === 'triple_threat' ||
       String(fixture.tournament_id || '').toLowerCase().includes('triple_threat') ||
-      (Array.isArray(matchups) && matchups.some((m: any) => Boolean(m?.match_mode)))
+      (Array.isArray(matchups) && matchups.some((m: any) => isTripleThreatMatchMode(m?.match_mode)))
   );
 }
 

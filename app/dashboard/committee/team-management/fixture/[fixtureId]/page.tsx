@@ -23,6 +23,7 @@ import {
   formatTripleThreatLineupCopy,
   getEffectiveMatchScores,
   getTripleThreatModeDisplay,
+  isTripleThreatMatchMode,
   resolveTripleThreatMode,
 } from '@/lib/tournament/triple-threat-engine';
 import {
@@ -1736,7 +1737,7 @@ export default function CommitteeFixtureDetailPage() {
                 const isAwayMotm = (motmId && (matchup.away_player_id === motmId || matchup.away_player_ids?.includes(motmId))) || 
                                    (displayMotmName && (matchup.away_player_name.trim().toLowerCase() === displayMotmName.trim().toLowerCase() || matchup.away_player_names?.some(n => n.trim().toLowerCase() === displayMotmName.trim().toLowerCase())));
 
-                const isTT = fixture?.tournament_type === 'triple_threat' || fixture?.matchday_format === 'triple_threat' || !!matchup.match_mode;
+                const isTT = fixture?.tournament_type === 'triple_threat' || fixture?.matchday_format === 'triple_threat' || isTripleThreatMatchMode(matchup.match_mode);
                 const modeDisplay = isTT ? getTripleThreatModeDisplay(matchups, matchup) : null;
 
                 const homeName = (matchup.home_player_names && matchup.home_player_names.length > 0)

@@ -211,6 +211,15 @@ export function validateTripleThreatLineup(
 }
 
 /**
+ * Returns true only when match_mode explicitly identifies one of the Triple Threat modes
+ * ('coop', 'duo', 'single'), ignoring standard tournament values like 'individual'.
+ */
+export function isTripleThreatMatchMode(mode?: string | null): mode is TripleThreatMode {
+  const explicit = String(mode || '').toLowerCase().trim();
+  return explicit === 'coop' || explicit === 'duo' || explicit === 'single';
+}
+
+/**
  * Resolves the TripleThreatMode of a matchup record cleanly whether legacy 3-match (coop, duo 2v2, single)
  * or current 4-match format (coop 2v2, duo 1v1 #1, duo 1v1 #2, single 1v1).
  */
@@ -221,7 +230,7 @@ export function resolveTripleThreatMode(match: {
   home_player_ids?: any[];
 }): TripleThreatMode {
   const explicit = (match.match_mode || match.mode || '').toLowerCase().trim();
-  if (explicit === 'coop' || explicit === 'duo' || explicit === 'single') {
+  if (isTripleThreatMatchMode(explicit)) {
     return explicit;
   }
   if (match.position === 1) return 'coop';
@@ -1272,7 +1281,7 @@ export function extractTripleThreatLineupFromMatchups(
     return singleName ? [String(singleName).trim()] : [];
   };
 
-  const hasExplicitModes = matchups.some((m) => Boolean(m?.match_mode));
+  const hasExplicitModes = matchups.some((m) => isTripleThreatMatchMode(m?.match_mode));
   const coopMatch = hasExplicitModes
     ? matchups.find((m) => m?.match_mode === 'coop')
     : matchups[0];
