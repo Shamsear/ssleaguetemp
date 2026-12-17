@@ -23,6 +23,8 @@ import {
   formatTripleThreatLineupCopy,
   getEffectiveMatchScores,
   getTripleThreatModeDisplay,
+  isCoopMatchupRecord,
+  isTripleThreatFixtureContext,
   isTripleThreatMatchMode,
   resolveTripleThreatMode,
 } from '@/lib/tournament/triple-threat-engine';
@@ -279,11 +281,9 @@ export default function CommitteeFixtureDetailPage() {
         const scores: { [key: number]: { home: number; away: number; homePlayers?: number[]; awayPlayers?: number[] } } = {};
         const subPenalties: { [key: number]: { home: number, away: number } } = {};
         const extraGoals: { [key: number]: { home: number; away: number } } = {};
+        const isTTFixture = isTripleThreatFixtureContext(fixtureData?.fixture, matchupsData.matchups);
         matchupsData.matchups.forEach((m: Matchup) => {
-          const isCoop =
-            resolveTripleThreatMode(m) === 'coop' ||
-            (m.home_player_ids?.length || 0) > 1 ||
-            (m.away_player_ids?.length || 0) > 1;
+          const isCoop = isCoopMatchupRecord(m, isTTFixture);
           if (isCoop) {
             const hLen = Math.max(m.home_player_ids?.length || 0, 2);
             const aLen = Math.max(m.away_player_ids?.length || 0, 2);
@@ -1837,10 +1837,7 @@ export default function CommitteeFixtureDetailPage() {
                       </div>
                     )}
                     {(() => {
-                      const isCoopMatch =
-                        (isTT && modeDisplay?.mode === 'coop') ||
-                        (matchup.home_player_ids?.length || 0) > 1 ||
-                        (matchup.away_player_ids?.length || 0) > 1;
+                      const isCoopMatch = isCoopMatchupRecord(matchup, isTT);
                       const hIds = matchup.home_player_ids?.length ? matchup.home_player_ids : (matchup.home_player_id ? [matchup.home_player_id] : []);
                       const hNames = matchup.home_player_names?.length ? matchup.home_player_names : [matchup.home_player_name];
                       const aIds = matchup.away_player_ids?.length ? matchup.away_player_ids : (matchup.away_player_id ? [matchup.away_player_id] : []);

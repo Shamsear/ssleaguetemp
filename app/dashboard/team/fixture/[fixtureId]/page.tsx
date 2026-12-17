@@ -31,7 +31,9 @@ import {
   getEffectiveMatchScores,
   getTripleThreatModeDisplay,
   getTripleThreatSidePlayers,
+  isCoopMatchupRecord,
   isRoundStartedFromDeadline,
+  isTripleThreatFixtureContext,
   isTripleThreatMatchMode,
   resolveTripleThreatMode,
 } from '@/lib/tournament/triple-threat-engine';
@@ -117,13 +119,10 @@ interface MatchResultEntry {
   away_player_goals?: number[];
 }
 
-const buildInitialMatchResultEntry = (m: Matchup): MatchResultEntry => {
+const buildInitialMatchResultEntry = (m: Matchup, isTripleThreatFixture = false): MatchResultEntry => {
   const home_extra_goals = Math.max(0, Number(m.home_extra_goals ?? 0) || 0);
   const away_extra_goals = Math.max(0, Number(m.away_extra_goals ?? 0) || 0);
-  const isCoop =
-    resolveTripleThreatMode(m as any) === 'coop' ||
-    (m.home_player_ids?.length || 0) > 1 ||
-    (m.away_player_ids?.length || 0) > 1;
+  const isCoop = isCoopMatchupRecord(m as any, isTripleThreatFixture);
   if (!isCoop) {
     return {
       home_goals: m.home_goals ?? 0,
@@ -410,7 +409,8 @@ export default function FixturePage() {
     const isHome = side === 'home';
     const squadMap = isHome ? homeSquadById : awaySquadById;
     const squadNameMap = isHome ? homeSquadByName : awaySquadByName;
-    const sidePlayers = getTripleThreatSidePlayers(matchup, side);
+    const isTTMatch = isTripleThreatFixtureContext(fixture, [matchup]);
+    const sidePlayers = getTripleThreatSidePlayers(matchup, side, isTTMatch);
     const ids = sidePlayers.ids.map((id) => String(id || '').trim());
     let names = sidePlayers.names.map((n) => String(n || '').trim()).filter(Boolean);
 
@@ -817,11 +817,12 @@ export default function FixturePage() {
   };
 
   useEffect(() => {
+    if (!fixture || !isTripleThreatFixtureContext(fixture, matchups)) return;
     const homeCandidates = resolveTTDuoCandidates('home');
     if (homeCandidates.length >= 2 && (!ttDuoHomeIds[0] || !ttDuoHomeIds[1])) {
       setTtDuoHomeIds([homeCandidates[0].player_id, homeCandidates[1].player_id]);
     }
-  }, [homeTTLineup, matchups, homeStartingXI, homeSquadById]);
+  }, [fixture, homeTTLineup, matchups, homeStartingXI, homeSquadById]);
 
   const handleSaveTTDuoMatchups = async () => {
     if (!fixture) return;
@@ -1229,8 +1230,9 @@ export default function FixturePage() {
             if (mData.matchups && mData.matchups.length > 0) {
               setMatchups(mData.matchups);
               const resultsInit: { [key: number]: MatchResultEntry } = {};
+              const isTTInit = isTripleThreatFixtureContext(f, mData.matchups);
               mData.matchups.forEach((m: Matchup, idx: number) => {
-                resultsInit[idx] = buildInitialMatchResultEntry(m);
+                resultsInit[idx] = buildInitialMatchResultEntry(m, isTTInit);
               });
               setMatchResults(resultsInit);
             }
@@ -1351,8 +1353,9 @@ export default function FixturePage() {
 
               // Initialize results if needed
               const resultsInit: { [key: number]: MatchResultEntry } = {};
+              const isTTPoll = isTripleThreatFixtureContext(fixture, matchupsData.matchups);
               matchupsData.matchups.forEach((m: Matchup, idx: number) => {
-                resultsInit[idx] = buildInitialMatchResultEntry(m);
+                resultsInit[idx] = buildInitialMatchResultEntry(m, isTTPoll);
               });
               setMatchResults(resultsInit);
             }
@@ -1901,7 +1904,9 @@ export default function FixturePage() {
   });
 
   const openResultEntryForm = () => {
-    const duoCount = matchups.filter((m) => resolveTripleThreatMode(m as any) === 'duo').length;
+    const duoCount = isTT
+      ? matchups.filter((m) => resolveTripleThreatMode(m as any) === 'duo').length
+      : 0;
     if (isTT && duoCount < 2) {
       showAlert({
         type: 'warning',
@@ -1912,7 +1917,7 @@ export default function FixturePage() {
     }
     const initialResults: { [key: number]: MatchResultEntry } = {};
     matchups.forEach((m, idx) => {
-      initialResults[idx] = buildInitialMatchResultEntry(m);
+      initialResults[idx] = buildInitialMatchResultEntry(m, isTT);
     });
     setMatchResults(initialResults);
     setMotmPlayerId(fixture?.motm_player_id?.trim() || null);
@@ -3763,10 +3768,7 @@ export default function FixturePage() {
                         })}
 
                         {(() => {
-                          const isCoopMatch =
-                            resolveTripleThreatMode(matchup as any) === 'coop' ||
-                            (matchup.home_player_ids?.length || 0) > 1 ||
-                            (matchup.away_player_ids?.length || 0) > 1;
+                          const isCoopMatch = isCoopMatchupRecord(matchup as any, isTT);
                           if (!isCoopMatch) return null;
 
                           const hIds = matchup.home_player_ids?.length ? matchup.home_player_ids : (matchup.home_player_id ? [matchup.home_player_id] : []);
@@ -3911,11 +3913,7 @@ export default function FixturePage() {
                           );
                         })()}
 
-                        {!(
-                          resolveTripleThreatMode(matchup as any) === 'coop' ||
-                          (matchup.home_player_ids?.length || 0) > 1 ||
-                          (matchup.away_player_ids?.length || 0) > 1
-                        ) && (
+                        {!isCoopMatchupRecord(matchup as any, isTT) && (
                         <>
                         {/* Mobile & Small Screens Layout (Stacked for full name visibility) */}
                         <div className="flex flex-col gap-2.5 sm:hidden font-mono">
@@ -5334,7 +5332,9 @@ export default function FixturePage() {
                   ) : (
                     // No results yet - show matchups using eSports cards
                     (() => {
-                      const duoMatchesExisting = matchups.filter((m) => resolveTripleThreatMode(m as any) === 'duo');
+                      const duoMatchesExisting = isTT
+                        ? matchups.filter((m) => resolveTripleThreatMode(m as any) === 'duo')
+                        : [];
                       const isFixtureClosedForDuo =
                         phase === 'closed' ||
                         fixture.status === 'completed' ||
@@ -5501,7 +5501,9 @@ export default function FixturePage() {
                         </div>
                       );
 
-                      const coopCardIdx = matchups.findIndex((m) => resolveTripleThreatMode(m as any) === 'coop');
+                      const coopCardIdx = needsTTDuoPairing
+                        ? matchups.findIndex((m) => resolveTripleThreatMode(m as any) === 'coop')
+                        : -1;
                       return matchups.flatMap((matchup, idx) => {
                       const homeMatch = homeSquadById.get(matchup.home_player_id) || homeSquadByName.get(matchup.home_player_name?.toLowerCase());
                       const awayMatch = awaySquadById.get(matchup.away_player_id) || awaySquadByName.get(matchup.away_player_name?.toLowerCase());

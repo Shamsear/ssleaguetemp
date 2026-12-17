@@ -220,6 +220,54 @@ export function isTripleThreatMatchMode(mode?: string | null): mode is TripleThr
 }
 
 /**
+ * Returns true when a fixture (or its explicit matchup rows) belongs to a Triple Threat tournament/format.
+ */
+export function isTripleThreatFixtureContext(
+  fixture?: {
+    id?: string | null;
+    tournament_id?: string | null;
+    tournament_type?: string | null;
+    matchday_format?: string | null;
+    scoring_system?: string | null;
+    knockout_format?: string | null;
+  } | null,
+  matchups?: Array<{ match_mode?: string | null; mode?: string | null }> | null
+): boolean {
+  return Boolean(
+    (fixture &&
+      (fixture.tournament_type === 'triple_threat' ||
+        fixture.matchday_format === 'triple_threat' ||
+        fixture.scoring_system === 'triple_threat' ||
+        fixture.knockout_format === 'triple_threat' ||
+        String(fixture.tournament_id || '').toLowerCase().includes('triple_threat') ||
+        String(fixture.id || '').toLowerCase().includes('triple_threat'))) ||
+      (Array.isArray(matchups) &&
+        matchups.some((m) => isTripleThreatMatchMode(m?.match_mode || m?.mode)))
+  );
+}
+
+/**
+ * Returns true only when a matchup row represents a multi-player Co-op match.
+ * Avoids position-based Triple Threat fallbacks unless the fixture or matchup mode is Triple Threat.
+ */
+export function isCoopMatchupRecord(
+  m: {
+    match_mode?: string | null;
+    mode?: string | null;
+    position?: number;
+    home_player_ids?: any[] | null;
+    away_player_ids?: any[] | null;
+  },
+  isTripleThreatFixture = false
+): boolean {
+  if ((m.home_player_ids?.length || 0) > 1 || (m.away_player_ids?.length || 0) > 1) {
+    return true;
+  }
+  const isTTMatch = isTripleThreatFixture || isTripleThreatMatchMode(m.match_mode || m.mode);
+  return isTTMatch && resolveTripleThreatMode(m) === 'coop';
+}
+
+/**
  * Resolves the TripleThreatMode of a matchup record cleanly whether legacy 3-match (coop, duo 2v2, single)
  * or current 4-match format (coop 2v2, duo 1v1 #1, duo 1v1 #2, single 1v1).
  */
@@ -227,7 +275,7 @@ export function resolveTripleThreatMode(match: {
   match_mode?: string | null;
   mode?: string | null;
   position?: number;
-  home_player_ids?: any[];
+  home_player_ids?: any[] | null;
 }): TripleThreatMode {
   const explicit = (match.match_mode || match.mode || '').toLowerCase().trim();
   if (isTripleThreatMatchMode(explicit)) {
@@ -257,14 +305,15 @@ export function getTripleThreatSidePlayers(
     away_player_ids?: string[];
     away_player_names?: string[];
   },
-  side: 'home' | 'away'
+  side: 'home' | 'away',
+  isTripleThreatFixture = true
 ): { ids: string[]; names: string[] } {
   const isHome = side === 'home';
   const rawIds = isHome ? m.home_player_ids : m.away_player_ids;
   const rawNames = isHome ? m.home_player_names : m.away_player_names;
   const fallbackId = String((isHome ? m.home_player_id : m.away_player_id) || '').trim();
   const fallbackName = String((isHome ? m.home_player_name : m.away_player_name) || '').trim();
-  const isCoop = resolveTripleThreatMode(m) === 'coop';
+  const isCoop = isCoopMatchupRecord(m, isTripleThreatFixture);
 
   const ids =
     Array.isArray(rawIds) && rawIds.length > 0

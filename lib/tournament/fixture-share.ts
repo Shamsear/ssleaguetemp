@@ -1,6 +1,6 @@
 import {
   formatTripleThreatFixtureCopy,
-  isTripleThreatMatchMode,
+  isTripleThreatFixtureContext,
 } from './triple-threat-engine';
 
 /**
@@ -16,11 +16,7 @@ export function isTripleThreatFixture(
   const activeScoring = scoringSystem || tournamentSystem || fixture.scoring_system || fixture.scoring_type;
   return Boolean(
     activeScoring === 'triple_threat' ||
-      fixture.tournament_type === 'triple_threat' ||
-      fixture.matchday_format === 'triple_threat' ||
-      fixture.knockout_format === 'triple_threat' ||
-      String(fixture.tournament_id || '').toLowerCase().includes('triple_threat') ||
-      (Array.isArray(matchups) && matchups.some((m: any) => isTripleThreatMatchMode(m?.match_mode)))
+      isTripleThreatFixtureContext(fixture, matchups)
   );
 }
 

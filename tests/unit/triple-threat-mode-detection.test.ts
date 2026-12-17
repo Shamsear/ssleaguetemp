@@ -1,6 +1,11 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
-import { isTripleThreatMatchMode } from '@/lib/tournament/triple-threat-engine';
+import {
+  getTripleThreatSidePlayers,
+  isCoopMatchupRecord,
+  isTripleThreatFixtureContext,
+  isTripleThreatMatchMode,
+} from '@/lib/tournament/triple-threat-engine';
 import { isTripleThreatFixture } from '@/lib/tournament/fixture-share';
 
 const sqlCalls: Array<{ query: string; values: unknown[] }> = [];
@@ -138,5 +143,61 @@ describe('Triple Threat match_mode detection', () => {
     expect(updateCalls).toHaveLength(5);
     expect(updateCalls[0].values[8]).toBe('individual');
     expect(updateCalls[0].values[9]).toBe(6);
+  });
+
+  it('does not treat Match #1 of a standard league fixture as a 2v2 Co-op pair or pad TBD slots', () => {
+    const standardFixture = {
+      id: 'SSPSLS19L_leg1_r1_m5',
+      tournament_id: 'SSPSLS19L',
+      tournament_type: 'league',
+      matchday_format: 'standard',
+      scoring_system: 'goals',
+      knockout_format: null,
+    };
+    const match1 = {
+      position: 1,
+      match_mode: 'individual',
+      home_player_id: 'sspslpsl0036',
+      home_player_name: 'AASHIQ',
+      home_player_ids: null as any,
+      away_player_id: 'sspslpsl0093',
+      away_player_name: 'JINTO',
+      away_player_ids: null as any,
+    };
+
+    expect(isTripleThreatFixtureContext(standardFixture, [match1])).toBe(false);
+    expect(isCoopMatchupRecord(match1, false)).toBe(false);
+    expect(getTripleThreatSidePlayers(match1, 'home', false)).toEqual({
+      ids: ['sspslpsl0036'],
+      names: ['AASHIQ'],
+    });
+    expect(getTripleThreatSidePlayers(match1, 'away', false)).toEqual({
+      ids: ['sspslpsl0093'],
+      names: ['JINTO'],
+    });
+  });
+
+  it('still treats Match #1 of a Triple Threat fixture as a 2-slot Co-op pair', () => {
+    const ttFixture = {
+      id: 'sspsls19_triple_threat_ko_r9_m1_first',
+      tournament_id: 'SSPSLS19_TRIPLE_THREAT',
+      tournament_type: 'triple_threat',
+      matchday_format: 'triple_threat',
+    };
+    const legacyTTMatch1 = {
+      position: 1,
+      match_mode: null,
+      home_player_id: 'p1',
+      home_player_name: 'Player 1',
+      away_player_id: 'p2',
+      away_player_name: 'Player 2',
+    };
+
+    expect(isTripleThreatFixtureContext(ttFixture, [legacyTTMatch1])).toBe(true);
+    expect(isCoopMatchupRecord(legacyTTMatch1, true)).toBe(true);
+    expect(getTripleThreatSidePlayers(legacyTTMatch1, 'home', true)).toEqual({
+      ids: ['p1', ''],
+      names: ['Player 1', ''],
+    });
   });
 });
