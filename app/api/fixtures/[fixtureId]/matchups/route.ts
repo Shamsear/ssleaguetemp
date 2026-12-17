@@ -18,6 +18,29 @@ import {
 import { resolveMotmUpdatePayload } from '@/lib/tournament/fixture-motm';
 
 /**
+ * Ensures matchup items carry distinct positive integer positions (1-based)
+ * so corrupted or duplicate client positions cannot overwrite multiple rows.
+ */
+function normalizeUniquePositions<T extends { position?: any }>(
+  items: T[]
+): Array<T & { position: number }> {
+  const used = new Set<number>();
+  let nextPos = 1;
+  return items.map((item) => {
+    const parsed = Number(item.position);
+    let pos: number;
+    if (Number.isInteger(parsed) && parsed > 0 && !used.has(parsed)) {
+      pos = parsed;
+    } else {
+      while (used.has(nextPos)) nextPos++;
+      pos = nextPos;
+    }
+    used.add(pos);
+    return { ...item, position: pos };
+  });
+}
+
+/**
  * Distribute match rewards (eCoin & SSCoin) to teams based on match result
  */
 async function distributeMatchRewards(params: {
@@ -610,8 +633,9 @@ export async function POST(
       wasOverwritten = true;
     }
 
-    // Insert new matchups
-    for (const matchup of matchups) {
+    // Insert new matchups with distinct 1-based positions
+    const matchupsToInsert = normalizeUniquePositions(matchups);
+    for (const matchup of matchupsToInsert) {
       await sql`
         INSERT INTO matchups (
           fixture_id,
@@ -798,18 +822,20 @@ export async function PUT(
       };
     };
 
-    const normalizedMatchups = matchups.map((m: any) => {
-      const mode = isTripleThreat ? resolveTripleThreatMode(m) : (m.match_mode || null);
-      const defaultDuration = mode === 'coop' ? 8 : 6;
-      const parsedDuration = Number(m.match_duration);
-      return {
-        ...m,
-        match_mode: mode,
-        match_duration: Number.isFinite(parsedDuration) && parsedDuration > 0 ? parsedDuration : defaultDuration,
-        homeSide: normalizeSide(m, 'home'),
-        awaySide: normalizeSide(m, 'away'),
-      };
-    });
+    const normalizedMatchups = normalizeUniquePositions(
+      matchups.map((m: any) => {
+        const mode = isTripleThreat ? resolveTripleThreatMode(m) : (m.match_mode || null);
+        const defaultDuration = mode === 'coop' ? 8 : 6;
+        const parsedDuration = Number(m.match_duration);
+        return {
+          ...m,
+          match_mode: mode,
+          match_duration: Number.isFinite(parsedDuration) && parsedDuration > 0 ? parsedDuration : defaultDuration,
+          homeSide: normalizeSide(m, 'home'),
+          awaySide: normalizeSide(m, 'away'),
+        };
+      })
+    );
 
     if (isTripleThreat) {
       const allHomeIds: string[] = [];
@@ -849,6 +875,9 @@ export async function PUT(
 
     // Update existing matchups (or insert missing Triple Threat mode positions added during edit)
     for (const matchup of normalizedMatchups) {
+      const parsedId = Number(matchup.id);
+      const hasRowId = Number.isInteger(parsedId) && parsedId > 0;
+      const targetRowId = hasRowId ? parsedId : -1;
       const updatedRows = await sql`
         UPDATE matchups
         SET
@@ -870,9 +899,13 @@ export async function PUT(
           away_original_player_name = ${matchup.away_original_player_name || null},
           away_substituted = ${matchup.away_substituted || false},
           away_sub_penalty = ${matchup.away_sub_penalty || 0},
+          position = ${matchup.position},
           updated_at = NOW()
         WHERE fixture_id = ${fixtureId}
-        AND position = ${matchup.position}
+          AND (
+            (${hasRowId} AND id = ${targetRowId})
+            OR (NOT ${hasRowId} AND position = ${matchup.position})
+          )
         RETURNING id
       `;
 

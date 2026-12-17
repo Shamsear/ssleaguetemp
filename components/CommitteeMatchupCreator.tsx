@@ -277,16 +277,17 @@ export default function CommitteeMatchupCreator({
     };
 
     const addMatchup = (homePlayer: Player, awayPlayer: Player) => {
-        const position = selectedMatchups.length + 1;
-
-        setSelectedMatchups(prev => [...prev, {
-            position,
-            home_player_id: homePlayer.player_id,
-            home_player_name: homePlayer.player_name,
-            away_player_id: awayPlayer.player_id,
-            away_player_name: awayPlayer.player_name,
-            match_duration: 6
-        }]);
+        setSelectedMatchups(prev => [
+            ...prev,
+            {
+                position: prev.length + 1,
+                home_player_id: homePlayer.player_id,
+                home_player_name: homePlayer.player_name,
+                away_player_id: awayPlayer.player_id,
+                away_player_name: awayPlayer.player_name,
+                match_duration: 6
+            }
+        ]);
 
         setUsedHomePlayers(prev => new Set([...prev, homePlayer.player_id]));
         setUsedAwayPlayers(prev => new Set([...prev, awayPlayer.player_id]));
@@ -395,10 +396,26 @@ export default function CommitteeMatchupCreator({
         const awayPlayers = awayLineup.players.filter(p => !usedAwayPlayers.has(p.player_id));
 
         const count = Math.min(homePlayers.length, awayPlayers.length);
+        if (count === 0) return;
 
-        for (let i = 0; i < count; i++) {
-            addMatchup(homePlayers[i], awayPlayers[i]);
-        }
+        const pairedHome = homePlayers.slice(0, count);
+        const pairedAway = awayPlayers.slice(0, count);
+
+        setSelectedMatchups(prev => [
+            ...prev,
+            ...pairedHome.map((hp, i) => ({
+                position: prev.length + i + 1,
+                home_player_id: hp.player_id,
+                home_player_name: hp.player_name,
+                away_player_id: pairedAway[i].player_id,
+                away_player_name: pairedAway[i].player_name,
+                match_duration: 6,
+            })),
+        ]);
+        setUsedHomePlayers(prev => new Set([...prev, ...pairedHome.map(p => p.player_id)]));
+        setUsedAwayPlayers(prev => new Set([...prev, ...pairedAway.map(p => p.player_id)]));
+        setSelectedHomePlayer(null);
+        setSelectedAwayPlayer(null);
     };
 
     // If showing lineup setter
@@ -633,7 +650,7 @@ export default function CommitteeMatchupCreator({
                             const ap = awayLineup?.players?.find(p => p.player_id === matchup.away_player_id);
 
                             return (
-                                <div key={matchup.position} className="bg-slate-50/70 border border-slate-200/60 rounded-2xl p-4 hover:bg-slate-50 transition-all font-mono">
+                                <div key={`${matchup.position}-${matchup.home_player_id}-${matchup.away_player_id}`} className="bg-slate-50/70 border border-slate-200/60 rounded-2xl p-4 hover:bg-slate-50 transition-all font-mono">
                                     <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
                                         <div className="flex items-center gap-3 flex-1 w-full">
                                             <span className="text-sm font-black text-slate-400 bg-white px-2 py-1 rounded-lg border shadow-3xs">#{matchup.position}</span>

@@ -14,6 +14,10 @@ const mockSql = vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]
   const query = strings.join(' ').replace(/\s+/g, ' ').trim();
   sqlCalls.push({ query, values });
 
+  if (query.includes('SELECT COUNT(*) as count FROM matchups')) {
+    return [{ count: 0 }];
+  }
+
   if (query.includes('FROM fixtures f')) {
     return [{
       id: 'SSPSLS19L_leg1_r1_m5',
@@ -22,11 +26,14 @@ const mockSql = vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]
       round_number: 1,
       home_team_id: 'SSPSLT0022',
       away_team_id: 'SSPSLT0006',
+      home_team_name: 'Sentinels',
+      away_team_name: 'FC Barcelona',
       matchups_created_by: 'user_home',
       scoring_system: 'goals',
       knockout_format: null,
       tournament_type: 'league',
       matchday_format: 'standard',
+      home_lineup: null,
     }];
   }
 
@@ -70,7 +77,10 @@ vi.mock('@/lib/lineup-validation', () => ({
   materializeTripleThreatMatchups: vi.fn(async () => ({ created: false })),
 }));
 
-import { PUT as updateMatchups } from '@/app/api/fixtures/[fixtureId]/matchups/route';
+import {
+  POST as createMatchups,
+  PUT as updateMatchups,
+} from '@/app/api/fixtures/[fixtureId]/matchups/route';
 
 describe('Triple Threat match_mode detection', () => {
   beforeEach(() => {
@@ -199,5 +209,65 @@ describe('Triple Threat match_mode detection', () => {
       ids: ['p1', ''],
       names: ['Player 1', ''],
     });
+  });
+
+  it('POST /api/fixtures/[id]/matchups assigns unique sequential positions when payload has duplicate position=1', async () => {
+    const dupPayload = [1, 2, 3, 4, 5].map((i) => ({
+      position: 1,
+      match_duration: i === 5 ? 6 : 8,
+      home_player_id: `hp_${i}`,
+      home_player_name: `Home ${i}`,
+      away_player_id: `ap_${i}`,
+      away_player_name: `Away ${i}`,
+    }));
+
+    const req = new NextRequest('http://localhost/api/fixtures/SSPSLS19L_leg1_r1_m2/matchups', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        matchups: dupPayload,
+        created_by: 'committee_1',
+        allow_overwrite: false,
+      }),
+    });
+
+    const res = await createMatchups(req, {
+      params: Promise.resolve({ fixtureId: 'SSPSLS19L_leg1_r1_m2' }),
+    });
+    expect(res.status).toBe(200);
+
+    const insertCalls = sqlCalls.filter((c) => c.query.includes('INSERT INTO matchups'));
+    expect(insertCalls).toHaveLength(5);
+    expect(insertCalls.map((c) => c.values[8])).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it('PUT /api/fixtures/[id]/matchups targets rows by id and repairs duplicate positions', async () => {
+    const dupRows = [1, 2, 3, 4, 5].map((i) => ({
+      id: 3508 + i,
+      position: 1,
+      match_mode: 'individual',
+      match_duration: i === 5 ? 6 : 8,
+      home_player_id: `hp_${i}`,
+      home_player_name: `Home ${i}`,
+      away_player_id: `ap_${i}`,
+      away_player_name: `Away ${i}`,
+    }));
+
+    const req = new NextRequest('http://localhost/api/fixtures/SSPSLS19L_leg1_r1_m2/matchups', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ matchups: dupRows }),
+    });
+
+    const res = await updateMatchups(req, {
+      params: Promise.resolve({ fixtureId: 'SSPSLS19L_leg1_r1_m2' }),
+    });
+    expect(res.status).toBe(200);
+
+    const updateCalls = sqlCalls.filter((c) => c.query.includes('UPDATE matchups'));
+    expect(updateCalls).toHaveLength(5);
+    expect(updateCalls.map((c) => c.values[18])).toEqual([1, 2, 3, 4, 5]);
+    expect(updateCalls.map((c) => c.values[20])).toEqual([true, true, true, true, true]);
+    expect(updateCalls.map((c) => c.values[21])).toEqual([3509, 3510, 3511, 3512, 3513]);
   });
 });

@@ -305,10 +305,12 @@ export default function FixtureManagementPage() {
         if (!awayPlayer) continue;
 
         matchupPayloads.push({
+          position: i + 1,
           home_player_id: homePlayer.id,
           home_player_name: homePlayer.name,
           away_player_id: awayPlayer.id,
           away_player_name: awayPlayer.name,
+          match_duration: gameDurations[i] || 6,
           game_duration_minutes: gameDurations[i] || 6,
         });
       }
