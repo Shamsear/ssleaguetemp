@@ -41,9 +41,11 @@ export default function TournamentSelector() {
     }
   }, [userSeasonId, seasonId, setSeasonId]);
 
-  // Auto-select primary tournament if none selected
+  // Auto-select primary (or first) tournament if none selected or stale cross-season ID
   React.useEffect(() => {
-    if (tournaments && tournaments.length > 0 && !selectedTournamentId) {
+    if (!tournaments || tournaments.length === 0) return;
+    const isSelectedValid = !!selectedTournamentId && tournaments.some((t) => t.id === selectedTournamentId);
+    if (!isSelectedValid) {
       const primaryTournament = tournaments.find(t => t.is_primary);
       if (primaryTournament) {
         console.log('🏆 Auto-selecting primary tournament:', primaryTournament.tournament_name);

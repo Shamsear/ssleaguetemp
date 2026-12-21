@@ -41,25 +41,22 @@ export function TournamentProvider({ children }: { children: ReactNode }) {
   // Persist season ID to localStorage
   const setSeasonId = useCallback((newSeasonId: string | null) => {
     setSeasonIdState((prevSeasonId) => {
-      // Only update if season actually changed
+      // Only update (and reset tournament) if season actually changed
       if (prevSeasonId === newSeasonId) {
         return prevSeasonId;
       }
-      
+
       if (newSeasonId) {
         localStorage.setItem('selectedSeasonId', newSeasonId);
+        // Reset tournament selection when switching to a different season
+        setSelectedTournamentIdState(null);
+        localStorage.removeItem('selectedTournamentId');
       } else {
         localStorage.removeItem('selectedSeasonId');
       }
-      
+
       return newSeasonId;
     });
-    
-    // Reset tournament selection when season changes
-    if (newSeasonId) {
-      setSelectedTournamentIdState(null);
-      localStorage.removeItem('selectedTournamentId');
-    }
   }, []);
 
   return (

@@ -62,7 +62,12 @@ export default function PlayerStatsPage() {
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
 
   useEffect(() => {
-    if (!playerStatsData || playerStatsData.length === 0) return;
+    if (!playerStatsData) return;
+    if (playerStatsData.length === 0) {
+      setPlayerStats([]);
+      setFilteredPlayers([]);
+      return;
+    }
     
     const players: PlayerStats[] = playerStatsData.map((data: any) => {
       const winRate = data.matches_played > 0 ? (data.wins / data.matches_played) * 100 : 0;

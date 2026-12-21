@@ -111,7 +111,11 @@ export default function PlayerLeaderboardPage() {
 
   // Process player stats data from Neon when it arrives
   useEffect(() => {
-    if (!playerStatsData || playerStatsData.length === 0) return;
+    if (!playerStatsData) return;
+    if (playerStatsData.length === 0) {
+      setPlayers([]);
+      return;
+    }
     
     const playersData: PlayerStats[] = playerStatsData.map((data: any) => {
       const winRate = data.matches_played > 0 ? (data.wins / data.matches_played) * 100 : 0;

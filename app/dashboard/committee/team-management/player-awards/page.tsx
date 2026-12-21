@@ -75,7 +75,11 @@ export default function PlayerAwardsPage() {
 
   // Process player stats data from Neon when it arrives
   useEffect(() => {
-    if (!playerStatsData || playerStatsData.length === 0) return;
+    if (!playerStatsData) return;
+    if (playerStatsData.length === 0) {
+      setPlayers([]);
+      return;
+    }
     
     const playersInfoMap = (window as any).playersInfoMap || new Map();
     
