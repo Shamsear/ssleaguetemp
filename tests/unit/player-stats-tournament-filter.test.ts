@@ -2,7 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
 interface MockState {
-  tournaments: Array<{ id: string; season_id: string }>;
+  tournaments: Array<{
+    id: string;
+    season_id: string;
+    tournament_name?: string;
+    tournament_type?: string;
+    display_order?: number;
+  }>;
   realplayerstats: Array<Record<string, any>>;
   player_seasons: Array<Record<string, any>>;
   fixtures: Array<Record<string, any>>;
@@ -96,12 +102,19 @@ function executeMockQuery(rawSql: string, values: unknown[]): any[] {
 
       const rpsHome = dbState.realplayerstats.find((r) => r.player_id === m.home_player_id && r.season_id === f.season_id);
       const rpsAway = dbState.realplayerstats.find((r) => r.player_id === m.away_player_id && r.season_id === f.season_id);
+      const tournamentMeta = dbState.tournaments.find((t) => t.id === f.tournament_id);
 
       rows.push({
         ...m,
         season_id: f.season_id,
         round_number: f.round_number,
         tournament_id: f.tournament_id,
+        tournament_name: tournamentMeta?.tournament_name ?? null,
+        tournament_type: tournamentMeta?.tournament_type ?? null,
+        tournament_display_order: tournamentMeta?.display_order ?? 9999,
+        knockout_round: f.knockout_round ?? null,
+        leg: f.leg ?? null,
+        group_name: f.group_name ?? null,
         motm_player_id: f.motm_player_id ?? null,
         home_team_id: f.home_team_id,
         home_team_name: f.home_team_name ?? 'Home Team',
@@ -280,9 +293,9 @@ function createBaseMockState(): MockState {
       { team_id: 'T2', team_name: 'Team Beta', tournament_id: 'sspsls19_triple_threat', season_id: 'SSPSLS19', points: 3, goal_difference: 1, goals_for: 5 },
     ],
     tournaments: [
-      { id: 'SSPSLS19L', season_id: 'SSPSLS19' },
-      { id: 'sspsls19_triple_threat', season_id: 'SSPSLS19' },
-      { id: 'SSPSLS16L', season_id: 'SSPSLS16' },
+      { id: 'SSPSLS19L', season_id: 'SSPSLS19', tournament_name: 'SS League S19', tournament_type: 'league', display_order: 1 },
+      { id: 'sspsls19_triple_threat', season_id: 'SSPSLS19', tournament_name: 'Triple Threat S19', tournament_type: 'triple_threat', display_order: 2 },
+      { id: 'SSPSLS16L', season_id: 'SSPSLS16', tournament_name: 'SS League S16', tournament_type: 'league', display_order: 1 },
     ],
     // Inflated season totals in realplayerstats prove that tournamentId filtering does NOT
     // fall through to overall realplayerstats rows.
@@ -866,6 +879,33 @@ describe('GET /api/stats/players tournament filtering', () => {
     const teamMatchdayJson = await teamMatchdayRes.json();
     expect(teamMatchdayRes.status).toBe(200);
     expect(teamMatchdayJson.totalPoints).toBe(1.5);
+
+    // 3b. Overall breakdown sorts by tournament (never interleaving R1/R1) & distinguishes Co-op team vs individual goals
+    const coopRow = dbState.matchups.find((m) => m.id === 'm_tt_r1_1')!;
+    coopRow.home_player_goals = [4, 0];
+    const overallMatchdayRes = await getCommitteeMatchdayStats(
+      new NextRequest('http://localhost/api/committee/player-matchday-stats?player_id=p2&season_id=SSPSLS19')
+    );
+    const overallMatchdayJson = await overallMatchdayRes.json();
+    expect(overallMatchdayRes.status).toBe(200);
+    expect(overallMatchdayJson.matchdayStats.map((m: any) => m.tournament_id)).toEqual([
+      'SSPSLS19L',
+      'sspsls19_triple_threat',
+    ]);
+    expect(overallMatchdayJson.matchdayStats[0]).toMatchObject({
+      tournament_id: 'SSPSLS19L',
+      tournament_name: 'SS League S19',
+      is_coop: false,
+    });
+    expect(overallMatchdayJson.matchdayStats[1]).toMatchObject({
+      tournament_id: 'sspsls19_triple_threat',
+      tournament_name: 'Triple Threat S19',
+      is_coop: true,
+      goals_scored: 0,
+      team_goals_scored: 4,
+      team_goals_conceded: 0,
+      team_goal_difference: 4,
+    });
 
     // 4. /api/stats/leaderboard respects tournamentId for both player & team
     const lbPlayerRes = await getLeaderboard(

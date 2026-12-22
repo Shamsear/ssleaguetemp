@@ -4,8 +4,10 @@ import { GloveIcon, SoccerBallIcon } from '@/components/ui/CustomIcons';
 import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { useTournamentContext } from '@/contexts/TournamentContext';
-import { useTournament } from '@/hooks/useTournaments';
+import { useTournament, useTournaments } from '@/hooks/useTournaments';
 import TournamentSelector from '@/components/TournamentSelector';
+import PlayerMatchdayBreakdown from '@/components/stats/PlayerMatchdayBreakdown';
+import { MatchdayStatEntry } from '@/lib/utils/matchday-breakdown';
 import { useRouter } from 'next/navigation';
 import { fetchWithTokenRefresh } from '@/lib/token-refresh';
 import Link from 'next/link';
@@ -33,21 +35,6 @@ interface PlayerStats {
   clean_sheets: number;
   auction_value?: number;
   star_rating?: number;
-}
-
-interface MatchdayStats {
-  matchday: number;
-  fixture_id: string;
-  player_side: 'home' | 'away';
-  home_team_name: string;
-  away_team_name: string;
-  home_player_name: string;
-  away_player_name: string;
-  goals_scored: number;
-  goals_conceded: number;
-  goal_difference: number;
-  points: number;
-  was_substitute: boolean;
 }
 
 interface Season {
@@ -90,11 +77,27 @@ export default function TeamPlayerStatsPage() {
   const [sortBy, setSortBy] = useState<keyof PlayerStats>('points');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
   const [expandedPlayer, setExpandedPlayer] = useState<string | null>(null);
-  const [matchdayStats, setMatchdayStats] = useState<Map<string, MatchdayStats[]>>(new Map());
+  const [matchdayStats, setMatchdayStats] = useState<Map<string, MatchdayStatEntry[]>>(new Map());
   const [loadingMatchday, setLoadingMatchday] = useState<string | null>(null);
   const [playerTotalPoints, setPlayerTotalPoints] = useState<Map<string, number>>(new Map());
   const [seasons, setSeasons] = useState<Season[]>([]);
   const [selectedSeason, setSelectedSeason] = useState<string>('');
+
+  const { data: seasonTournaments, isLoading: tournamentsLoading } = useTournaments({
+    seasonId: selectedSeason || undefined,
+    enabled: Boolean(selectedSeason),
+  });
+  const activeTournamentFilter = !showOverall && selectedTournamentId ? selectedTournamentId : null;
+  const waitingForTournament =
+    !showOverall &&
+    Boolean(selectedSeason) &&
+    (tournamentsLoading || (Boolean(seasonTournaments && seasonTournaments.length > 0) && !selectedTournamentId));
+  const activeScopeKey = `${selectedSeason}::${activeTournamentFilter || 'overall'}`;
+  const activeScopeKeyRef = useRef(activeScopeKey);
+  activeScopeKeyRef.current = activeScopeKey;
+  const playersAbortRef = useRef<AbortController | null>(null);
+  const totalsAbortRef = useRef<AbortController | null>(null);
+  const totalsRequestIdRef = useRef(0);
 
   useEffect(() => {
     const loadTeamSeason = async () => {
@@ -153,66 +156,94 @@ export default function TeamPlayerStatsPage() {
   }, [user]);
 
   useEffect(() => {
-    if (user && selectedSeason) {
+    if (user && selectedSeason && !waitingForTournament) {
       loadPlayers();
     }
-  }, [user, selectedSeason, selectedTournamentId, showOverall]);
-
-  const activeTournamentFilter = !showOverall && selectedTournamentId ? selectedTournamentId : null;
+    return () => {
+      playersAbortRef.current?.abort();
+      totalsAbortRef.current?.abort();
+    };
+  }, [user, selectedSeason, selectedTournamentId, showOverall, waitingForTournament]);
 
   const loadPlayers = async () => {
     if (!selectedSeason) {
       console.warn('No season selected');
       return;
     }
-    
+
+    playersAbortRef.current?.abort();
+    totalsAbortRef.current?.abort();
+    const controller = new AbortController();
+    playersAbortRef.current = controller;
+    const scopeKeyAtStart = activeScopeKey;
+    const tournamentFilterAtStart = activeTournamentFilter;
+    const tournamentParam = tournamentFilterAtStart
+      ? `&tournament_id=${encodeURIComponent(tournamentFilterAtStart)}`
+      : '';
+
+    setMatchdayStats(new Map());
+    setPlayerTotalPoints(new Map());
+    setExpandedPlayer(null);
     setLoading(true);
     try {
-      const tournamentParam = activeTournamentFilter
-        ? `&tournament_id=${encodeURIComponent(activeTournamentFilter)}`
-        : '';
-      const response = await fetchWithTokenRefresh(`/api/committee/player-stats?season_id=${selectedSeason}${tournamentParam}`);
-      if (response.ok) {
+      const response = await fetchWithTokenRefresh(
+        `/api/committee/player-stats?season_id=${selectedSeason}${tournamentParam}`,
+        { signal: controller.signal }
+      );
+      if (response.ok && activeScopeKeyRef.current === scopeKeyAtStart) {
         const data = await response.json();
-        console.log('[Player Stats Page] Loaded players:', data.players?.length);
-        if (data.players?.length > 0) {
-          console.log('[Player Stats Page] First player base_points:', data.players[0].base_points);
-        }
-        setPlayers(data.players || []);
-        setMatchdayStats(new Map());
-        setExpandedPlayer(null);
-        
-        // Load total points for all players
-        loadAllPlayerTotalPoints(data.players || []);
+        if (activeScopeKeyRef.current !== scopeKeyAtStart) return;
+        const playersList = data.players || [];
+        setPlayers(playersList);
+        loadAllPlayerTotalPoints(playersList, scopeKeyAtStart, tournamentFilterAtStart);
       }
     } catch (error: any) {
-      console.error('Error loading players:', error);
+      if (error?.name !== 'AbortError') {
+        console.error('Error loading players:', error);
+      }
     } finally {
-      setLoading(false);
+      if (activeScopeKeyRef.current === scopeKeyAtStart) {
+        setLoading(false);
+      }
     }
   };
 
-  const loadAllPlayerTotalPoints = async (playersList: PlayerStats[]) => {
+  const loadAllPlayerTotalPoints = async (
+    playersList: PlayerStats[],
+    scopeKeyAtStart: string,
+    tournamentFilterAtStart: string | null
+  ) => {
+    totalsAbortRef.current?.abort();
+    const controller = new AbortController();
+    totalsAbortRef.current = controller;
+    const reqId = ++totalsRequestIdRef.current;
+
     const newPlayerTotalPoints = new Map<string, number>();
-    const tournamentParam = activeTournamentFilter
-      ? `&tournament_id=${encodeURIComponent(activeTournamentFilter)}`
+    const tournamentParam = tournamentFilterAtStart
+      ? `&tournament_id=${encodeURIComponent(tournamentFilterAtStart)}`
       : '';
-    
-    // Load total points for each player in parallel
+
     const promises = playersList.map(async (player) => {
       try {
-        const response = await fetchWithTokenRefresh(`/api/committee/player-matchday-stats?player_id=${player.id}&season_id=${selectedSeason}${tournamentParam}`);
+        const response = await fetchWithTokenRefresh(
+          `/api/committee/player-matchday-stats?player_id=${player.id}&season_id=${selectedSeason}${tournamentParam}`,
+          { signal: controller.signal }
+        );
         if (response.ok) {
           const data = await response.json();
           newPlayerTotalPoints.set(player.id, data.totalPoints || 0);
         }
       } catch (error: any) {
-        console.error(`Error loading total points for ${player.player_name}:`, error);
+        if (error?.name !== 'AbortError') {
+          console.error(`Error loading total points for ${player.player_name}:`, error);
+        }
       }
     });
-    
+
     await Promise.all(promises);
-    setPlayerTotalPoints(newPlayerTotalPoints);
+    if (totalsRequestIdRef.current === reqId && activeScopeKeyRef.current === scopeKeyAtStart) {
+      setPlayerTotalPoints(newPlayerTotalPoints);
+    }
   };
 
   const loadMatchdayStats = async (playerId: string) => {
@@ -222,23 +253,28 @@ export default function TeamPlayerStatsPage() {
       return;
     }
 
+    const scopeKeyAtStart = activeScopeKey;
+    const tournamentParam = activeTournamentFilter
+      ? `&tournament_id=${encodeURIComponent(activeTournamentFilter)}`
+      : '';
     setLoadingMatchday(playerId);
     try {
-      const tournamentParam = activeTournamentFilter
-        ? `&tournament_id=${encodeURIComponent(activeTournamentFilter)}`
-        : '';
-      const response = await fetchWithTokenRefresh(`/api/committee/player-matchday-stats?player_id=${playerId}&season_id=${selectedSeason}${tournamentParam}`);
-      if (response.ok) {
+      const response = await fetchWithTokenRefresh(
+        `/api/committee/player-matchday-stats?player_id=${playerId}&season_id=${selectedSeason}${tournamentParam}`
+      );
+      if (response.ok && activeScopeKeyRef.current === scopeKeyAtStart) {
         const data = await response.json();
-        const newMatchdayStats = new Map(matchdayStats);
-        newMatchdayStats.set(playerId, data.matchdayStats || []);
-        setMatchdayStats(newMatchdayStats);
-        
-        // Store total points for this player
-        const newPlayerTotalPoints = new Map(playerTotalPoints);
-        newPlayerTotalPoints.set(playerId, data.totalPoints || 0);
-        setPlayerTotalPoints(newPlayerTotalPoints);
-        
+        if (activeScopeKeyRef.current !== scopeKeyAtStart) return;
+        setMatchdayStats(prev => {
+          const next = new Map(prev);
+          next.set(playerId, data.matchdayStats || []);
+          return next;
+        });
+        setPlayerTotalPoints(prev => {
+          const next = new Map(prev);
+          next.set(playerId, data.totalPoints || 0);
+          return next;
+        });
         setExpandedPlayer(playerId);
       }
     } catch (error: any) {
@@ -673,162 +709,13 @@ export default function TeamPlayerStatsPage() {
                         {expandedPlayer === player.id && matchdayStats.has(player.id) && (
                           <tr className="bg-slate-50/[0.15]">
                             <td colSpan={13} className="px-6 py-6 border-t border-b border-slate-100">
-                              <div className="console-card bg-white border border-slate-200/60 rounded-xl p-5 shadow-inner">
-                                <div className="flex items-center gap-2 mb-4 border-b border-slate-100 pb-2">
-                                  <span className="text-base"><BarChart2 className="w-4 h-4 text-slate-500" /></span>
-                                  <h4 className="text-xs font-extrabold text-slate-800 uppercase tracking-wider">
-                                    Matchday Breakdown - {player.player_name}
-                                  </h4>
-                                </div>
-
-                                {matchdayStats.get(player.id)!.length === 0 ? (
-                                  <div className="text-center py-6 text-slate-400">
-                                    <p className="text-[10px] font-bold uppercase">No completed matches in this range</p>
-                                  </div>
-                                ) : (
-                                  <div className="overflow-x-auto">
-                                    <table className="min-w-full divide-y divide-slate-100 text-center font-mono">
-                                      <thead className="bg-slate-50/50 border-b border-slate-100 text-[9px] text-slate-400 font-bold uppercase tracking-wider">
-                                        <tr>
-                                          <th className="px-3 py-2 text-left">Round</th>
-                                          <th className="px-3 py-2 text-left">Matchup</th>
-                                          <th className="px-3 py-2">Opp. Cat</th>
-                                          <th className="px-3 py-2">Score</th>
-                                          <th className="px-3 py-2">GD</th>
-                                          <th className="px-3 py-2">Points Breakdown</th>
-                                          <th className="px-3 py-2">Points</th>
-                                        </tr>
-                                      </thead>
-                                      <tbody className="divide-y divide-slate-100/50 bg-white/40">
-                                        {matchdayStats.get(player.id)!.map((match, idx) => {
-                                          const m = match as any;
-                                          const isNullMatch = !!m.is_null;
-                                          const oppCatName = (m.opponent_category || (m.player_side === 'home' ? m.away_category : m.home_category) || 'RED').toUpperCase();
-                                          const ptsReason = isNullMatch
-                                            ? 'NULL / VOID (EXCLUDED - 0 Pts)'
-                                            : m.points_reason || `${(m.goal_difference > 0 ? 'WIN' : m.goal_difference === 0 ? 'DRAW' : 'LOSS')} VS ${oppCatName} (${m.points >= 0 ? '+' : ''}${m.points} Pts)`;
-
-                                          return (
-                                            <tr key={idx} className={`hover:bg-slate-50/20 text-xs ${isNullMatch ? 'bg-amber-50/20 opacity-75' : ''}`}>
-                                              <td className="px-3 py-2.5 text-left whitespace-nowrap">
-                                                <span className="inline-flex items-center px-2 py-0.5 rounded-lg text-[10px] font-black border uppercase tracking-wider bg-slate-800 text-amber-400 border-slate-900">
-                                                  R{match.matchday}
-                                                </span>
-                                                {isNullMatch && (
-                                                  <span className="ml-2 inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-50 text-amber-800 border border-amber-300 uppercase">
-                                                    NULL / VOID
-                                                  </span>
-                                                )}
-                                                {match.was_substitute && (
-                                                  <span className="ml-2 inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-50 text-amber-700 border border-amber-200/50 uppercase">
-                                                    SUB
-                                                  </span>
-                                                )}
-                                              </td>
-                                              <td className="px-3 py-2.5 text-left">
-                                                <div className="text-slate-800 font-medium">
-                                                  {match.player_side === 'home' ? (
-                                                    <>
-                                                      <span className="font-extrabold text-slate-800">{match.home_player_name}</span>
-                                                      <span className="text-[9px] text-slate-400 font-bold ml-0.5">(H)</span>
-                                                      <span className="text-slate-400 mx-1.5 font-bold">vs</span>
-                                                      <span className="text-slate-500">{match.away_player_name}</span>
-                                                      <span className="text-[9px] text-slate-400 font-bold ml-0.5">(A)</span>
-                                                    </>
-                                                  ) : (
-                                                    <>
-                                                      <span className="text-slate-500">{match.home_player_name}</span>
-                                                      <span className="text-[9px] text-slate-400 font-bold ml-0.5">(H)</span>
-                                                      <span className="text-slate-400 mx-1.5 font-bold">vs</span>
-                                                      <span className="font-extrabold text-slate-800">{match.away_player_name}</span>
-                                                      <span className="text-[9px] text-slate-400 font-bold ml-0.5">(A)</span>
-                                                    </>
-                                                  )}
-                                                  <div className="text-[9px] text-slate-400 font-bold uppercase mt-0.5">
-                                                    {match.home_team_name} vs {match.away_team_name}
-                                                  </div>
-                                                </div>
-                                              </td>
-                                              <td className="px-3 py-2.5 whitespace-nowrap">
-                                                <span className={`inline-flex items-center px-2 py-0.5 rounded text-[9px] font-black border uppercase tracking-wider ${
-                                                  oppCatName.includes('RED')
-                                                    ? 'bg-rose-50 text-rose-700 border-rose-200'
-                                                    : oppCatName.includes('BLACK')
-                                                    ? 'bg-slate-900 text-white border-slate-800'
-                                                    : oppCatName.includes('BLUE')
-                                                    ? 'bg-blue-50 text-blue-700 border-blue-200'
-                                                    : 'bg-slate-100 text-slate-700 border-slate-300'
-                                                }`}>
-                                                  {oppCatName}
-                                                </span>
-                                              </td>
-                                              <td className="px-3 py-2.5 font-bold text-slate-700 whitespace-nowrap">
-                                                {match.player_side === 'home'
-                                                  ? `${match.goals_scored} - ${match.goals_conceded}`
-                                                  : `${match.goals_conceded} - ${match.goals_scored}`}
-                                              </td>
-                                              <td className="px-3 py-2.5 whitespace-nowrap">
-                                                <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                                                  isNullMatch
-                                                    ? 'text-slate-400'
-                                                    : match.goal_difference > 0 
-                                                    ? 'text-emerald-650 font-black' 
-                                                    : match.goal_difference < 0 
-                                                    ? 'text-rose-650 font-black' 
-                                                    : 'text-slate-550'
-                                                }`}>
-                                                  {isNullMatch ? '-' : `${match.goal_difference > 0 ? '+' : ''}${match.goal_difference}`}
-                                                </span>
-                                              </td>
-                                              <td className="px-3 py-2.5 whitespace-nowrap">
-                                                <span className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-extrabold border ${
-                                                  isNullMatch
-                                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                                    : 'bg-slate-100 text-slate-700 border-slate-200'
-                                                }`}>
-                                                  {ptsReason}
-                                                </span>
-                                              </td>
-                                              <td className="px-3 py-2.5 whitespace-nowrap">
-                                                <span className={`inline-flex items-center px-2 py-0.5 rounded-lg text-[10px] font-black border ${
-                                                  isNullMatch
-                                                    ? 'bg-slate-50 text-slate-400 border-slate-200/50'
-                                                    : match.points > 0 
-                                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200/50' 
-                                                    : match.points < 0 
-                                                    ? 'bg-rose-50 text-rose-700 border-rose-200/50' 
-                                                    : 'bg-slate-50 text-slate-600 border-slate-200/50'
-                                                }`}>
-                                                  {isNullMatch ? '0' : `${match.points > 0 ? '+' : ''}${match.points}`}
-                                                </span>
-                                              </td>
-                                            </tr>
-                                          );
-                                        })}
-                                      </tbody>
-                                      <tfoot className="border-t border-slate-200 bg-slate-50/50 font-black text-xs text-slate-800">
-                                        <tr>
-                                          <td colSpan={4} className="px-3 py-3 text-right uppercase tracking-wider font-extrabold text-[10px] text-slate-400">
-                                            Total Points:
-                                          </td>
-                                          <td className="px-3 py-3">
-                                            <span className={`inline-flex items-center px-3 py-1 rounded-xl text-xs font-black border uppercase tracking-wider ${
-                                              matchdayStats.get(player.id)!.reduce((sum, m) => sum + m.points, 0) > 0 
-                                                ? 'bg-emerald-50 text-emerald-700 border-emerald-300' 
-                                                : matchdayStats.get(player.id)!.reduce((sum, m) => sum + m.points, 0) < 0 
-                                                ? 'bg-rose-50 text-rose-700 border-rose-300' 
-                                                : 'bg-slate-50 text-slate-600 border-slate-300'
-                                            }`}>
-                                              {matchdayStats.get(player.id)!.reduce((sum, m) => sum + m.points, 0) > 0 ? '+' : ''}
-                                              {matchdayStats.get(player.id)!.reduce((sum, m) => sum + m.points, 0)}
-                                            </span>
-                                          </td>
-                                        </tr>
-                                      </tfoot>
-                                    </table>
-                                  </div>
-                                )}
-                              </div>
+                              <PlayerMatchdayBreakdown
+                                playerName={player.player_name}
+                                matches={matchdayStats.get(player.id)!}
+                                variant="desktop"
+                                isOverallView={!activeTournamentFilter}
+                                activeTournamentName={activeTournamentFilter ? tournament?.tournament_name : null}
+                              />
                             </td>
                           </tr>
                         )}
@@ -953,58 +840,13 @@ export default function TeamPlayerStatsPage() {
 
                     {/* Expanded breakdown for mobile */}
                     {isExpanded && matchdayStats.has(player.id) && (
-                      <div className="mt-3 pt-3 border-t border-slate-100 space-y-2">
-                        <h4 className="text-[10px] font-black text-slate-800 uppercase tracking-wider mb-2">Matchday Log</h4>
-                        {matchdayStats.get(player.id)!.length === 0 ? (
-                          <p className="text-[10px] text-slate-400 font-bold uppercase text-center py-2">No completed matches</p>
-                        ) : (
-                          <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
-                            {matchdayStats.get(player.id)!.map((match, idx) => (
-                              <div key={idx} className="bg-slate-50/60 p-2.5 rounded-lg border border-slate-100 text-[11px] space-y-1">
-                                <div className="flex justify-between items-center font-bold">
-                                  <span className="inline-flex items-center px-1.5 py-0.2 bg-slate-800 text-amber-400 border border-slate-900 rounded text-[9px]">R{match.matchday}</span>
-                                  <span className={`px-1.5 py-0.2 rounded text-[9px] font-black border ${
-                                    match.points > 0 
-                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200/50' 
-                                      : match.points < 0 
-                                      ? 'bg-rose-50 text-rose-700 border-rose-200/50' 
-                                      : 'bg-slate-50 text-slate-650 border-slate-200/50'
-                                  }`}>{match.points > 0 ? '+' : ''}{match.points} pts</span>
-                                </div>
-                                <div className="flex justify-between items-center text-slate-700">
-                                  <span>
-                                    {match.player_side === 'home' ? (
-                                      <>
-                                        <span className="font-extrabold">{match.home_player_name}</span>
-                                        <span className="text-slate-400 mx-1">vs</span>
-                                        <span className="text-slate-500">{match.away_player_name}</span>
-                                      </>
-                                    ) : (
-                                      <>
-                                        <span className="text-slate-500">{match.home_player_name}</span>
-                                        <span className="text-slate-400 mx-1">vs</span>
-                                        <span className="font-extrabold">{match.away_player_name}</span>
-                                      </>
-                                    )}
-                                  </span>
-                                  <span className="font-black text-slate-800">{match.goals_scored}-{match.goals_conceded}</span>
-                                </div>
-                                <div className="text-[9px] text-slate-400 uppercase font-semibold">
-                                  {match.home_team_name} vs {match.away_team_name}
-                                </div>
-                              </div>
-                            ))}
-                            
-                            <div className="flex justify-between items-center bg-slate-100 p-2 rounded-lg border border-slate-200/60 font-black text-xs">
-                              <span className="uppercase text-[9px] text-slate-400">Total Points:</span>
-                              <span className={matchdayStats.get(player.id)!.reduce((sum, m) => sum + m.points, 0) > 0 ? 'text-emerald-600' : matchdayStats.get(player.id)!.reduce((sum, m) => sum + m.points, 0) < 0 ? 'text-rose-600' : 'text-slate-700'}>
-                                {matchdayStats.get(player.id)!.reduce((sum, m) => sum + m.points, 0) > 0 ? '+' : ''}
-                                {matchdayStats.get(player.id)!.reduce((sum, m) => sum + m.points, 0)} pts
-                              </span>
-                            </div>
-                          </div>
-                        )}
-                      </div>
+                      <PlayerMatchdayBreakdown
+                        playerName={player.player_name}
+                        matches={matchdayStats.get(player.id)!}
+                        variant="mobile"
+                        isOverallView={!activeTournamentFilter}
+                        activeTournamentName={activeTournamentFilter ? tournament?.tournament_name : null}
+                      />
                     )}
                   </div>
 
