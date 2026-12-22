@@ -3,6 +3,7 @@
 import { BarChart2, Calendar, Globe, Lightbulb, Trophy, Target } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
+import { useTournamentContext } from '@/contexts/TournamentContext';
 import { useRouter } from 'next/navigation';
 import { useTournament } from '@/hooks/useTournaments';
 import TournamentSelector from '@/components/TournamentSelector';
@@ -11,19 +12,44 @@ import AuthGuard from '@/components/auth/AuthGuard';
 
 export default function TeamStatisticsPage() {
   const { user, loading: authLoading } = useAuth();
+  const { selectedTournamentId, seasonId, setSeasonId } = useTournamentContext();
   const router = useRouter();
-  const [selectedTournamentId, setSelectedTournamentId] = useState<string>('');
-  const [selectedSeasonId, setSelectedSeasonId] = useState<string>('');
   const [viewMode, setViewMode] = useState<'all' | 'season' | 'tournament'>('all');
+  const [availableSeasons, setAvailableSeasons] = useState<Array<{ id: string; name: string }>>([]);
   
   const tournamentQuery = useTournament(selectedTournamentId);
   const selectedTournament = (tournamentQuery as any).data || (tournamentQuery as any).tournament;
 
   useEffect(() => {
-    if (selectedTournament) {
-      setSelectedSeasonId(selectedTournament.season_id);
-    }
-  }, [selectedTournament]);
+    const loadSeasons = async () => {
+      if (!user) return;
+      try {
+        const seasonsRes = await fetch('/api/seasons');
+        const seasonsJson = await seasonsRes.json();
+        const seasonsList = seasonsJson.data || seasonsJson.seasons || [];
+        setAvailableSeasons(
+          seasonsList.map((s: any) => ({
+            id: s.id,
+            name: s.name || s.season_name || s.id,
+          }))
+        );
+
+        if (!seasonId) {
+          const active = seasonsList.filter((s: any) => s.status === 'active' || s.is_active === true);
+          if (active.length > 0) {
+            setSeasonId(active[0].id);
+          } else if (seasonsList.length > 0) {
+            setSeasonId(seasonsList[0].id);
+          }
+        }
+      } catch (err) {
+        console.error('Error loading seasons for statistics:', err);
+      }
+    };
+    loadSeasons();
+  }, [user, seasonId, setSeasonId]);
+
+  const effectiveSeasonId = selectedTournament?.season_id || seasonId || '';
 
   if (authLoading) {
     return (
@@ -57,11 +83,7 @@ export default function TeamStatisticsPage() {
             <div className="flex items-center gap-3 flex-wrap">
               <span className="text-sm font-semibold text-gray-700">View:</span>
               <button
-                onClick={() => {
-                  setViewMode('all');
-                  setSelectedTournamentId('');
-                  setSelectedSeasonId('');
-                }}
+                onClick={() => setViewMode('all')}
                 className={`flex items-center gap-1.5 px-4 py-2 rounded-lg font-medium transition-all text-sm ${
                   viewMode === 'all'
                     ? 'bg-[#0066FF] text-white shadow-md'
@@ -93,6 +115,29 @@ export default function TeamStatisticsPage() {
             </div>
           </div>
 
+          {/* Season Selector (only show when season mode is selected) */}
+          {viewMode === 'season' && availableSeasons.length > 0 && (
+            <div className="bg-white/90 backdrop-blur-md shadow-lg rounded-2xl p-6 border border-gray-100/20">
+              <div className="flex items-center justify-between gap-4 flex-wrap">
+                <div className="flex items-center gap-3">
+                  <Calendar className="w-6 h-6 text-blue-600" />
+                  <h2 className="text-xl font-bold text-gray-900">Select Season</h2>
+                </div>
+                <select
+                  value={seasonId || ''}
+                  onChange={(e) => setSeasonId(e.target.value)}
+                  className="px-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-gray-800"
+                >
+                  {availableSeasons.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          )}
+
           {/* Tournament Selector (only show when tournament mode is selected) */}
           {viewMode === 'tournament' && (
             <div className="bg-white/90 backdrop-blur-md shadow-lg rounded-2xl p-6 border border-gray-100/20">
@@ -113,10 +158,10 @@ export default function TeamStatisticsPage() {
             />
           )}
 
-          {viewMode === 'season' && selectedSeasonId && (
+          {viewMode === 'season' && effectiveSeasonId && (
             <TeamStatistics 
               teamId={user.uid}
-              seasonId={selectedSeasonId}
+              seasonId={effectiveSeasonId}
               tournamentId={null}
             />
           )}
@@ -124,7 +169,7 @@ export default function TeamStatisticsPage() {
           {viewMode === 'tournament' && selectedTournamentId && (
             <TeamStatistics 
               teamId={user.uid}
-              seasonId={selectedSeasonId}
+              seasonId={effectiveSeasonId}
               tournamentId={selectedTournamentId}
             />
           )}

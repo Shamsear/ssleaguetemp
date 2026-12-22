@@ -1,13 +1,16 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePermissions } from '@/hooks/usePermissions';
+import { useTournamentContext } from '@/contexts/TournamentContext';
+import { useTournament } from '@/hooks/useTournaments';
+import TournamentSelector from '@/components/TournamentSelector';
 import { GloveIcon } from '@/components/ui/CustomIcons';
 import { useRouter } from 'next/navigation';
 import { fetchWithTokenRefresh } from '@/lib/token-refresh';
 import Link from 'next/link';
-import { BarChart2, ArrowLeft, Pencil, Check, Search, Calendar, Users, Trophy, ClipboardList, ShieldAlert, CheckCircle, Star, Activity, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, RefreshCw } from 'lucide-react';
+import { BarChart2, ArrowLeft, Pencil, Check, Search, Calendar, Users, Trophy, ClipboardList, ShieldAlert, CheckCircle, Star, Activity, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, RefreshCw, Globe } from 'lucide-react';
 import { db } from '@/lib/firebase/client';
 
 import PlayerPhoto from '@/components/PlayerPhoto';
@@ -68,7 +71,22 @@ const getCategoryColor = (category: string) => {
 export default function PlayerStatsPage() {
   const { user, loading: authLoading } = useAuth();
   const { userSeasonId } = usePermissions();
+  const { selectedTournamentId, setSeasonId } = useTournamentContext();
+  const { data: tournament } = useTournament(selectedTournamentId);
   const router = useRouter();
+  const [showOverall, setShowOverall] = useState(false);
+  const prevTournamentIdRef = useRef<string | null>(selectedTournamentId);
+
+  useEffect(() => {
+    if (
+      prevTournamentIdRef.current !== null &&
+      selectedTournamentId &&
+      prevTournamentIdRef.current !== selectedTournamentId
+    ) {
+      setShowOverall(false);
+    }
+    prevTournamentIdRef.current = selectedTournamentId;
+  }, [selectedTournamentId]);
   const [players, setPlayers] = useState<PlayerStats[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
@@ -153,6 +171,7 @@ export default function PlayerStatsPage() {
           
           setSeasons([{ id: activeSeasonId, name: activeSeasonName || activeSeasonId }]);
           setSelectedSeason(activeSeasonId);
+          setSeasonId(activeSeasonId);
         }
       } catch (error: any) {
         console.error('Error loading active season:', error);
@@ -167,10 +186,19 @@ export default function PlayerStatsPage() {
   }, [user, userSeasonId]);
 
   useEffect(() => {
+    if (!showOverall && selectedTournamentId && editMode) {
+      setEditMode(false);
+      setEditedPlayers(new Map());
+    }
+  }, [showOverall, selectedTournamentId, editMode]);
+
+  useEffect(() => {
     if (user && (user.role === 'committee_admin' || user.role === 'super_admin') && selectedSeason) {
       loadPlayers();
     }
-  }, [user, selectedSeason]);
+  }, [user, selectedSeason, selectedTournamentId, showOverall]);
+
+  const activeTournamentFilter = !showOverall && selectedTournamentId ? selectedTournamentId : null;
 
   const loadPlayers = async () => {
     if (!selectedSeason) {
@@ -180,7 +208,10 @@ export default function PlayerStatsPage() {
     
     setLoading(true);
     try {
-      const response = await fetchWithTokenRefresh(`/api/committee/player-stats?season_id=${selectedSeason}`);
+      const tournamentParam = activeTournamentFilter
+        ? `&tournament_id=${encodeURIComponent(activeTournamentFilter)}`
+        : '';
+      const response = await fetchWithTokenRefresh(`/api/committee/player-stats?season_id=${selectedSeason}${tournamentParam}`);
       if (response.ok) {
         const data = await response.json();
         setPlayers(data.players || []);
@@ -205,7 +236,10 @@ export default function PlayerStatsPage() {
 
     setLoadingMatchday(playerId);
     try {
-      const response = await fetchWithTokenRefresh(`/api/committee/player-matchday-stats?player_id=${playerId}&season_id=${selectedSeason}`);
+      const tournamentParam = activeTournamentFilter
+        ? `&tournament_id=${encodeURIComponent(activeTournamentFilter)}`
+        : '';
+      const response = await fetchWithTokenRefresh(`/api/committee/player-matchday-stats?player_id=${playerId}&season_id=${selectedSeason}${tournamentParam}`);
       if (response.ok) {
         const data = await response.json();
         const newMatchdayStats = new Map(matchdayStats);
@@ -558,7 +592,9 @@ export default function PlayerStatsPage() {
                   </button>
                   <button
                     onClick={toggleEditMode}
-                    className="px-3 py-1.5 bg-slate-800 hover:bg-slate-900 text-amber-400 border border-slate-900 font-extrabold text-xs uppercase tracking-wider rounded-xl transition-all cursor-pointer shadow-md flex items-center gap-1.5 font-mono"
+                    disabled={Boolean(activeTournamentFilter)}
+                    title={activeTournamentFilter ? 'Switch to Overall Season to edit player stats' : 'Edit player stats'}
+                    className="px-3 py-1.5 bg-slate-800 hover:bg-slate-900 text-amber-400 border border-slate-900 font-extrabold text-xs uppercase tracking-wider rounded-xl transition-all cursor-pointer shadow-md flex items-center gap-1.5 font-mono disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <Pencil className="w-3.5 h-3.5" />
                     Edit Mode
@@ -590,8 +626,8 @@ export default function PlayerStatsPage() {
           </div>
         )}
 
-        {/* Season & Search Filter Container */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        {/* Season, Tournament & Search Filter Container */}
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Season Indicator */}
           <div className="console-card bg-white border border-slate-200/60 rounded-2xl p-5 sm:p-6 shadow-sm font-mono flex flex-col justify-between">
             <div className="flex items-center gap-2 mb-3">
@@ -610,6 +646,43 @@ export default function PlayerStatsPage() {
                 </span>
               </div>
             )}
+          </div>
+
+          {/* Tournament Filter */}
+          <div className="console-card bg-white border border-slate-200/60 rounded-2xl p-5 sm:p-6 shadow-sm font-mono flex flex-col justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2 mb-3">
+                <Trophy className="w-4 h-4 text-amber-500" />
+                <h3 className="text-xs font-extrabold text-slate-800 uppercase tracking-wider">Tournament Scope</h3>
+              </div>
+              <TournamentSelector />
+            </div>
+            <div className="flex gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setShowOverall(false)}
+                className={`px-3 py-1.5 rounded-xl text-[11px] font-mono uppercase font-extrabold tracking-wider transition-all cursor-pointer inline-flex items-center gap-1.5 ${
+                  !showOverall
+                    ? 'bg-slate-800 text-amber-400 border border-slate-900 shadow-sm'
+                    : 'bg-slate-50 text-slate-500 hover:text-slate-800 border border-slate-200/60'
+                }`}
+              >
+                <Trophy className="w-3.5 h-3.5" />
+                {tournament?.tournament_name || 'Tournament'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowOverall(true)}
+                className={`px-3 py-1.5 rounded-xl text-[11px] font-mono uppercase font-extrabold tracking-wider transition-all cursor-pointer inline-flex items-center gap-1.5 ${
+                  showOverall
+                    ? 'bg-slate-800 text-amber-400 border border-slate-900 shadow-sm'
+                    : 'bg-slate-50 text-slate-500 hover:text-slate-800 border border-slate-200/60'
+                }`}
+              >
+                <Globe className="w-3.5 h-3.5" />
+                Overall Season
+              </button>
+            </div>
           </div>
 
           {/* Search Card */}

@@ -1,11 +1,11 @@
 'use client';
 
-import { Trophy, Star, Activity, BarChart2 } from 'lucide-react';
+import { Trophy, Star, Activity, BarChart2, Globe } from 'lucide-react';
 
 import { useAuth } from '@/contexts/AuthContext';
 import { useTournamentContext } from '@/contexts/TournamentContext';
 import { useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 
 import { usePermissions } from '@/hooks/usePermissions';
@@ -55,13 +55,27 @@ export default function StatsLeaderboardPage() {
   const { data: tournament } = useTournament(selectedTournamentId);
   
   const [activeTab, setActiveTab] = useState<TabType>('teams');
+  const [showOverallPlayers, setShowOverallPlayers] = useState(false);
   const [playerStats, setPlayerStats] = useState<PlayerStats[]>([]);
   const [teamStats, setTeamStats] = useState<TeamStats[]>([]);
+  const prevTournamentIdRef = useRef<string | null>(selectedTournamentId);
+
+  useEffect(() => {
+    if (
+      prevTournamentIdRef.current !== null &&
+      selectedTournamentId &&
+      prevTournamentIdRef.current !== selectedTournamentId
+    ) {
+      setShowOverallPlayers(false);
+    }
+    prevTournamentIdRef.current = selectedTournamentId;
+  }, [selectedTournamentId]);
   
   // Use React Query hooks for stats from Neon - now tournament-aware
   const { data: playerStatsData, isLoading: playerStatsLoading } = usePlayerStats({
-    tournamentId: selectedTournamentId || undefined,
-    seasonId: userSeasonId || '' // Fallback for backward compatibility
+    tournamentId: showOverallPlayers ? undefined : (selectedTournamentId || undefined),
+    seasonId: userSeasonId || '', // Fallback for backward compatibility
+    limit: 500,
   });
   
   const { data: teamStatsData, isLoading: teamStatsLoading } = useTeamStats({
@@ -75,7 +89,11 @@ export default function StatsLeaderboardPage() {
 
   // Process player stats data from Neon when it arrives
   useEffect(() => {
-    if (!playerStatsData || playerStatsData.length === 0) return;
+    if (!playerStatsData) return;
+    if (playerStatsData.length === 0) {
+      setPlayerStats([]);
+      return;
+    }
     
     const players: PlayerStats[] = playerStatsData.map((data: any) => {
       const winRate = data.matches_played > 0 ? (data.wins / data.matches_played) * 100 : 0;
@@ -104,7 +122,11 @@ export default function StatsLeaderboardPage() {
 
   // Process team stats data from Neon when it arrives
   useEffect(() => {
-    if (!teamStatsData || teamStatsData.length === 0) return;
+    if (!teamStatsData) return;
+    if (teamStatsData.length === 0) {
+      setTeamStats([]);
+      return;
+    }
     
     const teams: TeamStats[] = teamStatsData.map((data: any) => {
       const wins = data.wins || 0;
@@ -154,7 +176,13 @@ export default function StatsLeaderboardPage() {
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-8 gap-4">
         <div>
           <h1 className="text-3xl md:text-4xl font-bold gradient-text">Stats & Leaderboard</h1>
-          <p className="text-gray-500 mt-1">Player statistics and team standings</p>
+          <p className="text-gray-500 mt-1">
+            {activeTab === 'players' && showOverallPlayers
+              ? 'Overall Season (All Tournaments) - Player statistics'
+              : tournament?.tournament_name
+                ? `${tournament.tournament_name} - Player statistics and team standings`
+                : 'Player statistics and team standings'}
+          </p>
           <Link
             href="/dashboard/committee/team-management"
             className="inline-flex items-center text-[#0066FF] hover:text-[#0052CC] text-sm mt-2"
@@ -165,7 +193,31 @@ export default function StatsLeaderboardPage() {
             Back to Team Management
           </Link>
         </div>
-        <div>
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+          {activeTab === 'players' && (
+            <div className="inline-flex rounded-xl border border-gray-200 bg-white p-1 shadow-sm">
+              <button
+                type="button"
+                onClick={() => setShowOverallPlayers(false)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all inline-flex items-center gap-1.5 ${
+                  !showOverallPlayers ? 'bg-[#0066FF] text-white shadow-sm' : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                <Trophy className="w-3.5 h-3.5" />
+                {tournament?.tournament_name || 'Tournament'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowOverallPlayers(true)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all inline-flex items-center gap-1.5 ${
+                  showOverallPlayers ? 'bg-[#0066FF] text-white shadow-sm' : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                <Globe className="w-3.5 h-3.5" />
+                Overall Season
+              </button>
+            </div>
+          )}
           <TournamentSelector />
         </div>
       </div>

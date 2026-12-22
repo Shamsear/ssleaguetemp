@@ -1,9 +1,12 @@
 'use client';
 
 import { GloveIcon, SoccerBallIcon } from '@/components/ui/CustomIcons';
-import { BarChart2, ClipboardList, User } from 'lucide-react';
-import React, { useState, useEffect } from 'react';
+import { BarChart2, ClipboardList, Globe, Trophy, User } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
+import { useTournamentContext } from '@/contexts/TournamentContext';
+import { useTournament } from '@/hooks/useTournaments';
+import TournamentSelector from '@/components/TournamentSelector';
 import { useRouter } from 'next/navigation';
 import { fetchWithTokenRefresh } from '@/lib/token-refresh';
 import Link from 'next/link';
@@ -51,6 +54,8 @@ interface Season {
 
 export default function MyPlayerStatsPage() {
     const { user, loading: authLoading } = useAuth();
+    const { selectedTournamentId, setSeasonId } = useTournamentContext();
+    const { data: tournament } = useTournament(selectedTournamentId);
     const router = useRouter();
     const [players, setPlayers] = useState<PlayerStats[]>([]);
     const [loading, setLoading] = useState(true);
@@ -63,13 +68,35 @@ export default function MyPlayerStatsPage() {
     const [playerTotalPoints, setPlayerTotalPoints] = useState<Map<string, number>>(new Map());
     const [seasons, setSeasons] = useState<Season[]>([]);
     const [selectedSeason, setSelectedSeason] = useState<string>('');
+    const [showOverall, setShowOverall] = useState(false);
 
-    // Round range selection
+    // Round range selection (unbounded on initial load until user picks custom bounds)
     const [fromRound, setFromRound] = useState<number>(1);
     const [toRound, setToRound] = useState<number>(10);
     const [maxRound, setMaxRound] = useState<number>(10);
+    const [hasCustomRoundRange, setHasCustomRoundRange] = useState<boolean>(false);
 
     const [initialLoad, setInitialLoad] = useState(true);
+    const prevTournamentIdRef = useRef<string | null>(selectedTournamentId);
+
+    useEffect(() => {
+        if (
+            prevTournamentIdRef.current !== null &&
+            selectedTournamentId &&
+            prevTournamentIdRef.current !== selectedTournamentId
+        ) {
+            setShowOverall(false);
+            setExpandedPlayer(null);
+            setMatchdayStats(new Map());
+        }
+        prevTournamentIdRef.current = selectedTournamentId;
+    }, [selectedTournamentId]);
+
+    useEffect(() => {
+        if (selectedSeason) {
+            setSeasonId(selectedSeason);
+        }
+    }, [selectedSeason, setSeasonId]);
 
     useEffect(() => {
         const loadSeasons = async () => {
@@ -110,23 +137,25 @@ export default function MyPlayerStatsPage() {
         }
     }, [user]);
 
-    // Initial load only
+    // Load whenever season, tournament, or overall toggle changes
     useEffect(() => {
-        if (user && initialLoad && selectedSeason) {
+        if (user && selectedSeason) {
             loadPlayers();
         }
-    }, [user, selectedSeason]);
+    }, [user, selectedSeason, selectedTournamentId, showOverall]);
 
-    // Debounced reload when round range or season changes
+    // Debounced reload when user customizes round range
     useEffect(() => {
-        if (!user || initialLoad || !selectedSeason) return;
+        if (!user || initialLoad || !selectedSeason || !hasCustomRoundRange) return;
 
         const timer = setTimeout(() => {
             loadPlayers();
-        }, 500); // Wait 500ms after user stops typing
+        }, 500);
 
         return () => clearTimeout(timer);
-    }, [fromRound, toRound, selectedSeason]);
+    }, [fromRound, toRound, hasCustomRoundRange]);
+
+    const activeTournamentFilter = !showOverall && selectedTournamentId ? selectedTournamentId : null;
 
     const loadPlayers = async () => {
         if (!selectedSeason) {
@@ -134,20 +163,31 @@ export default function MyPlayerStatsPage() {
             return;
         }
         
+        const effectiveFrom = hasCustomRoundRange ? fromRound : 1;
+        const effectiveTo = hasCustomRoundRange ? toRound : 999;
+        const tournamentParam = activeTournamentFilter
+            ? `&tournament_id=${encodeURIComponent(activeTournamentFilter)}`
+            : '';
+
         setLoading(true);
         try {
             const response = await fetchWithTokenRefresh(
-                `/api/team/player-stats?season_id=${selectedSeason}&from_round=${fromRound}&to_round=${toRound}`
+                `/api/team/player-stats?season_id=${selectedSeason}&from_round=${effectiveFrom}&to_round=${effectiveTo}${tournamentParam}`
             );
             if (response.ok) {
                 const data = await response.json();
                 setPlayers(data.players || []);
+                setExpandedPlayer(null);
+                setMatchdayStats(new Map());
                 if (data.maxRound) {
                     setMaxRound(data.maxRound);
+                    if (!hasCustomRoundRange) {
+                        setToRound(data.maxRound);
+                    }
                 }
 
                 // Load total points for all players
-                loadAllPlayerTotalPoints(data.players || []);
+                loadAllPlayerTotalPoints(data.players || [], effectiveFrom, effectiveTo);
             }
         } catch (error: any) {
             console.error('Error loading players:', error);
@@ -157,13 +197,20 @@ export default function MyPlayerStatsPage() {
         }
     };
 
-    const loadAllPlayerTotalPoints = async (playersList: PlayerStats[]) => {
+    const loadAllPlayerTotalPoints = async (
+        playersList: PlayerStats[],
+        effectiveFrom = hasCustomRoundRange ? fromRound : 1,
+        effectiveTo = hasCustomRoundRange ? toRound : 999
+    ) => {
         const newPlayerTotalPoints = new Map<string, number>();
+        const tournamentParam = activeTournamentFilter
+            ? `&tournament_id=${encodeURIComponent(activeTournamentFilter)}`
+            : '';
 
         const promises = playersList.map(async (player) => {
             try {
                 const response = await fetchWithTokenRefresh(
-                    `/api/team/player-matchday-stats?player_id=${player.id}&season_id=${selectedSeason}&from_round=${fromRound}&to_round=${toRound}`
+                    `/api/team/player-matchday-stats?player_id=${player.id}&season_id=${selectedSeason}&from_round=${effectiveFrom}&to_round=${effectiveTo}${tournamentParam}`
                 );
                 if (response.ok) {
                     const data = await response.json();
@@ -186,8 +233,13 @@ export default function MyPlayerStatsPage() {
 
         setLoadingMatchday(playerId);
         try {
+            const effectiveFrom = hasCustomRoundRange ? fromRound : 1;
+            const effectiveTo = hasCustomRoundRange ? toRound : 999;
+            const tournamentParam = activeTournamentFilter
+                ? `&tournament_id=${encodeURIComponent(activeTournamentFilter)}`
+                : '';
             const response = await fetchWithTokenRefresh(
-                `/api/team/player-matchday-stats?player_id=${playerId}&season_id=${selectedSeason}&from_round=${fromRound}&to_round=${toRound}`
+                `/api/team/player-matchday-stats?player_id=${playerId}&season_id=${selectedSeason}&from_round=${effectiveFrom}&to_round=${effectiveTo}${tournamentParam}`
             );
             if (response.ok) {
                 const data = await response.json();
@@ -332,6 +384,8 @@ export default function MyPlayerStatsPage() {
                                     key={season.id}
                                     onClick={() => {
                                         setSelectedSeason(season.id);
+                                        setFromRound(1);
+                                        setHasCustomRoundRange(false);
                                         setExpandedPlayer(null);
                                         setMatchdayStats(new Map());
                                     }}
@@ -349,6 +403,43 @@ export default function MyPlayerStatsPage() {
                         </div>
                     )}
                 </div>
+
+                    {/* Tournament Filter */}
+                    <div className="console-card bg-white border border-slate-200/60 rounded-2xl p-5 sm:p-6 shadow-sm font-mono flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                        <div className="flex flex-col gap-2">
+                            <div className="flex items-center gap-2">
+                                <Trophy className="w-4 h-4 text-amber-500" />
+                                <h3 className="text-xs font-extrabold text-slate-800 uppercase tracking-wider">Tournament Scope</h3>
+                            </div>
+                            <TournamentSelector />
+                        </div>
+                        <div className="flex gap-2 flex-wrap">
+                            <button
+                                type="button"
+                                onClick={() => setShowOverall(false)}
+                                className={`px-3 py-1.5 rounded-xl text-xs font-mono uppercase font-extrabold tracking-wider transition-all cursor-pointer inline-flex items-center gap-1.5 ${
+                                    !showOverall
+                                        ? 'bg-slate-800 text-amber-400 border border-slate-900 shadow-sm'
+                                        : 'bg-slate-50 text-slate-500 hover:text-slate-800 border border-slate-200/60'
+                                }`}
+                            >
+                                <Trophy className="w-3.5 h-3.5" />
+                                {tournament?.tournament_name || 'Tournament'}
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setShowOverall(true)}
+                                className={`px-3 py-1.5 rounded-xl text-xs font-mono uppercase font-extrabold tracking-wider transition-all cursor-pointer inline-flex items-center gap-1.5 ${
+                                    showOverall
+                                        ? 'bg-slate-800 text-amber-400 border border-slate-900 shadow-sm'
+                                        : 'bg-slate-50 text-slate-500 hover:text-slate-800 border border-slate-200/60'
+                                }`}
+                            >
+                                <Globe className="w-3.5 h-3.5" />
+                                Overall Season
+                            </button>
+                        </div>
+                    </div>
 
                 {/* Round Range Selection & Search Row */}
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -371,7 +462,10 @@ export default function MyPlayerStatsPage() {
                                     min="1"
                                     max={toRound}
                                     value={fromRound}
-                                    onChange={(e) => setFromRound(Math.max(1, Math.min(parseInt(e.target.value) || 1, toRound)))}
+                                    onChange={(e) => {
+                                        setHasCustomRoundRange(true);
+                                        setFromRound(Math.max(1, Math.min(parseInt(e.target.value) || 1, toRound)));
+                                    }}
                                     className="w-full py-2 px-4 bg-slate-50 border border-slate-200/60 rounded-xl text-xs text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all font-mono"
                                 />
                             </div>
@@ -385,7 +479,10 @@ export default function MyPlayerStatsPage() {
                                     min={fromRound}
                                     max={maxRound}
                                     value={toRound}
-                                    onChange={(e) => setToRound(Math.max(fromRound, Math.min(parseInt(e.target.value) || maxRound, maxRound)))}
+                                    onChange={(e) => {
+                                        setHasCustomRoundRange(true);
+                                        setToRound(Math.max(fromRound, Math.min(parseInt(e.target.value) || maxRound, maxRound)));
+                                    }}
                                     className="w-full py-2 px-4 bg-slate-50 border border-slate-200/60 rounded-xl text-xs text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all font-mono"
                                 />
                             </div>

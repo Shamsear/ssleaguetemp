@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getTournamentDb } from '@/lib/neon/tournament-config';
 import { adminDb } from '@/lib/neon/admin-db-wrapper';
+import { queryTournamentPlayerStats } from '@/lib/neon/sync-player-stats';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -9,66 +10,121 @@ export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
     const season_id = searchParams.get('season_id') || 'SSPSLS16';
+    const tournament_id = searchParams.get('tournament_id');
 
     const sql = getTournamentDb();
 
-    const seasonNum = parseInt(season_id.replace(/\D/g, '')) || 0;
+    const seasonNum = parseInt(season_id.replace(/\D/g, ''), 10) || 0;
     const isModern = seasonNum === 16 || seasonNum === 17;
 
-    let players;
-    if (isModern) {
-      players = await sql`
-        SELECT 
-          id,
-          player_id,
-          player_name,
-          season_id,
-          team,
-          points,
-          base_points,
-          matches_played,
-          goals_scored,
-          goals_conceded,
-          (goals_scored - goals_conceded) as goal_difference,
-          wins,
-          draws,
-          losses,
-          clean_sheets,
-          assists,
-          auction_value,
-          star_rating,
-          salary_per_match,
-          category
-        FROM player_seasons
-        WHERE season_id = ${season_id}
-        ORDER BY points DESC, goal_difference DESC, goals_scored DESC
-      `;
-    } else {
-      players = await sql`
-        SELECT 
-          id,
-          player_id,
-          player_name,
-          season_id,
-          team,
-          points,
-          0 as base_points,
-          base_price,
-          price,
-          matches_played,
-          goals_scored,
-          goals_conceded,
-          (goals_scored - goals_conceded) as goal_difference,
-          wins,
-          draws,
-          losses,
-          clean_sheets,
-          assists,
-          category
-        FROM realplayerstats
-        WHERE season_id = ${season_id}
-        ORDER BY points DESC, goal_difference DESC, goals_scored DESC
-      `;
+    let players: any[] = [];
+    let usedTournamentStats = false;
+
+    if (tournament_id && tournament_id !== 'overall') {
+      const computed = await queryTournamentPlayerStats({
+        tournamentId: tournament_id,
+        seasonId: season_id,
+        customDb: sql,
+      });
+
+      if (computed !== null) {
+        usedTournamentStats = true;
+        // Merge contract/star metadata from player_seasons or realplayerstats for table parity
+        const extraRows = isModern
+          ? await sql`
+              SELECT player_id, id, base_points, auction_value, star_rating, salary_per_match, assists
+              FROM player_seasons
+              WHERE season_id = ${season_id}
+            `
+          : await sql`
+              SELECT player_id, id, base_price, price, assists
+              FROM realplayerstats
+              WHERE season_id = ${season_id}
+            `;
+        const extraByPlayerId = new Map<string, any>(
+          (extraRows || []).map((r: any) => [String(r.player_id), r])
+        );
+
+        players = computed
+          .map((p) => {
+            const extra = extraByPlayerId.get(String(p.player_id)) || {};
+            const gd = (Number(p.goals_scored) || 0) - (Number(p.goals_conceded) || 0);
+            return {
+              ...p,
+              id: extra.id || p.id,
+              goal_difference: gd,
+              base_points: isModern ? (p.base_points ?? extra.base_points ?? 0) : 0,
+              base_price: extra.base_price ?? p.base_price ?? 0,
+              price: extra.price ?? 0,
+              auction_value: extra.auction_value ?? null,
+              star_rating: p.star_rating ?? extra.star_rating ?? null,
+              salary_per_match: extra.salary_per_match ?? null,
+              assists: extra.assists ?? p.assists ?? 0,
+            };
+          })
+          .sort((a, b) => {
+            if (b.points !== a.points) return b.points - a.points;
+            if (b.goal_difference !== a.goal_difference) return b.goal_difference - a.goal_difference;
+            return b.goals_scored - a.goals_scored;
+          });
+      }
+    }
+
+    if (!usedTournamentStats) {
+      if (isModern) {
+        players = await sql`
+          SELECT 
+            id,
+            player_id,
+            player_name,
+            season_id,
+            team,
+            points,
+            base_points,
+            matches_played,
+            goals_scored,
+            goals_conceded,
+            (goals_scored - goals_conceded) as goal_difference,
+            wins,
+            draws,
+            losses,
+            clean_sheets,
+            assists,
+            auction_value,
+            star_rating,
+            salary_per_match,
+            category
+          FROM player_seasons
+          WHERE season_id = ${season_id}
+          ORDER BY points DESC, goal_difference DESC, goals_scored DESC
+        `;
+      } else {
+        players = await sql`
+          SELECT 
+            id,
+            player_id,
+            player_name,
+            season_id,
+            team,
+            points,
+            0 as base_points,
+            base_price,
+            price,
+            matches_played,
+            goals_scored,
+            goals_conceded,
+            (goals_scored - goals_conceded) as goal_difference,
+            wins,
+            draws,
+            losses,
+            clean_sheets,
+            assists,
+            category
+          FROM realplayerstats
+          WHERE season_id = ${season_id}
+          ORDER BY points DESC, goal_difference DESC, goals_scored DESC
+        `;
+      }
     }
 
     // Fetch Firestore realplayers collection to map the category

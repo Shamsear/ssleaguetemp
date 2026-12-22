@@ -26,6 +26,7 @@ export async function GET(request: NextRequest) {
         const { searchParams } = new URL(request.url);
         const playerId = searchParams.get('player_id');
         const seasonId = searchParams.get('season_id');
+        const tournamentId = searchParams.get('tournament_id');
         const fromRound = parseInt(searchParams.get('from_round') || '1');
         const toRound = parseInt(searchParams.get('to_round') || '999');
 
@@ -41,60 +42,83 @@ export async function GET(request: NextRequest) {
         const seasonNum = parseInt(seasonId.replace(/\D/g, '')) || 0;
         const isModern = seasonNum === 16 || seasonNum === 17;
 
-        // First, get the actual player_id from correct table
+        // First, get the actual player_id from correct table (supports row id or direct player_id)
         let playerInfo;
         if (isModern) {
           playerInfo = await sql`
             SELECT player_id, player_name
             FROM player_seasons
-            WHERE id = ${playerId}
+            WHERE id = ${playerId} OR (player_id = ${playerId} AND season_id = ${seasonId})
             LIMIT 1
           `;
         } else {
           playerInfo = await sql`
             SELECT player_id, player_name
             FROM realplayerstats
-            WHERE id = ${playerId}
+            WHERE id = ${playerId} OR (player_id = ${playerId} AND season_id = ${seasonId})
             LIMIT 1
           `;
         }
 
-        if (playerInfo.length === 0) {
-            return NextResponse.json(
-                { error: 'Player not found' },
-                { status: 404 }
-            );
-        }
-
-        const actualPlayerId = String(playerInfo[0].player_id);
+        const actualPlayerId = playerInfo.length > 0 ? String(playerInfo[0].player_id) : String(playerId);
         const usesCategoryPoints = seasonNum >= 18;
 
-        const rawMatchups = await sql`
-          SELECT 
-            m.*,
-            f.home_team_name,
-            f.away_team_name,
-            f.status,
-            p_home.category as home_category,
-            p_away.category as away_category
-          FROM matchups m
-          JOIN fixtures f ON m.fixture_id = f.id
-          LEFT JOIN realplayerstats p_home ON m.home_player_id = p_home.player_id AND p_home.season_id = ${seasonId}
-          LEFT JOIN realplayerstats p_away ON m.away_player_id = p_away.player_id AND p_away.season_id = ${seasonId}
-          WHERE m.season_id = ${seasonId}
-            AND (
-              m.home_player_id = ${actualPlayerId}
-              OR m.away_player_id = ${actualPlayerId}
-              OR ${actualPlayerId} = ANY(COALESCE(m.home_player_ids, ARRAY[]::text[]))
-              OR ${actualPlayerId} = ANY(COALESCE(m.away_player_ids, ARRAY[]::text[]))
-            )
-            AND f.status = 'completed'
-            AND m.home_goals IS NOT NULL
-            AND m.away_goals IS NOT NULL
-            AND m.round_number >= ${fromRound}
-            AND m.round_number <= ${toRound}
-          ORDER BY m.round_number ASC
-        `;
+        const rawMatchups = (tournamentId && tournamentId !== 'overall')
+          ? await sql`
+              SELECT 
+                m.*,
+                f.home_team_name,
+                f.away_team_name,
+                f.status,
+                f.tournament_id,
+                p_home.category as home_category,
+                p_away.category as away_category
+              FROM matchups m
+              JOIN fixtures f ON m.fixture_id = f.id
+              LEFT JOIN realplayerstats p_home ON m.home_player_id = p_home.player_id AND p_home.season_id = ${seasonId}
+              LEFT JOIN realplayerstats p_away ON m.away_player_id = p_away.player_id AND p_away.season_id = ${seasonId}
+              WHERE f.tournament_id = ${tournamentId}
+                AND m.season_id = ${seasonId}
+                AND (
+                  m.home_player_id = ${actualPlayerId}
+                  OR m.away_player_id = ${actualPlayerId}
+                  OR ${actualPlayerId} = ANY(COALESCE(m.home_player_ids, ARRAY[]::text[]))
+                  OR ${actualPlayerId} = ANY(COALESCE(m.away_player_ids, ARRAY[]::text[]))
+                )
+                AND (f.status = 'completed' OR f.status = 'cancelled' OR f.result = 'null')
+                AND m.home_goals IS NOT NULL
+                AND m.away_goals IS NOT NULL
+                AND m.round_number >= ${fromRound}
+                AND m.round_number <= ${toRound}
+              ORDER BY m.round_number ASC
+            `
+          : await sql`
+              SELECT 
+                m.*,
+                f.home_team_name,
+                f.away_team_name,
+                f.status,
+                f.tournament_id,
+                p_home.category as home_category,
+                p_away.category as away_category
+              FROM matchups m
+              JOIN fixtures f ON m.fixture_id = f.id
+              LEFT JOIN realplayerstats p_home ON m.home_player_id = p_home.player_id AND p_home.season_id = ${seasonId}
+              LEFT JOIN realplayerstats p_away ON m.away_player_id = p_away.player_id AND p_away.season_id = ${seasonId}
+              WHERE m.season_id = ${seasonId}
+                AND (
+                  m.home_player_id = ${actualPlayerId}
+                  OR m.away_player_id = ${actualPlayerId}
+                  OR ${actualPlayerId} = ANY(COALESCE(m.home_player_ids, ARRAY[]::text[]))
+                  OR ${actualPlayerId} = ANY(COALESCE(m.away_player_ids, ARRAY[]::text[]))
+                )
+                AND (f.status = 'completed' OR f.status = 'cancelled' OR f.result = 'null')
+                AND m.home_goals IS NOT NULL
+                AND m.away_goals IS NOT NULL
+                AND m.round_number >= ${fromRound}
+                AND m.round_number <= ${toRound}
+              ORDER BY m.round_number ASC
+            `;
 
         const playerCategoryMap = new Map<string, string>();
         if (usesCategoryPoints) {

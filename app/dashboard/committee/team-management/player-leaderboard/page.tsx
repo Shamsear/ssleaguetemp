@@ -1,10 +1,10 @@
 'use client';
-import { Trophy } from 'lucide-react';
+import { Trophy, Globe } from 'lucide-react';
 
 import { useAuth } from '@/contexts/AuthContext';
 import { useTournamentContext } from '@/contexts/TournamentContext';
 import { useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useTournament } from '@/hooks/useTournaments';
 import { usePlayerStats } from '@/hooks';
@@ -54,11 +54,24 @@ export default function PlayerLeaderboardPage() {
   const { data: tournament } = useTournament(selectedTournamentId);
   
   const [showOverall, setShowOverall] = useState(false);
-  
+  const prevTournamentIdRef = useRef<string | null>(selectedTournamentId);
+
+  useEffect(() => {
+    if (
+      prevTournamentIdRef.current !== null &&
+      selectedTournamentId &&
+      prevTournamentIdRef.current !== selectedTournamentId
+    ) {
+      setShowOverall(false);
+    }
+    prevTournamentIdRef.current = selectedTournamentId;
+  }, [selectedTournamentId]);
+
   // Use React Query hook for player stats from Neon
   const { data: playerStatsData, isLoading: statsLoading } = usePlayerStats({
     tournamentId: showOverall ? undefined : (selectedTournamentId || undefined),
-    seasonId: userSeasonId || ''
+    seasonId: userSeasonId || '',
+    limit: 500,
   });
   
   const [players, setPlayers] = useState<PlayerStats[]>([]);
@@ -76,14 +89,14 @@ export default function PlayerLeaderboardPage() {
 
   useEffect(() => {
     const fetchData = async () => {
-      if (!user || user.role !== 'committee_admin') return;
+      if (!user || user.role !== 'committee_admin' || !userSeasonId) return;
 
       try {
         setIsLoading(true);
         
         // Fetch teams and categories for filters
         const [teamsRes, categoriesRes] = await Promise.all([
-          fetch('/api/team/all'),
+          fetch(`/api/team/all?season_id=${encodeURIComponent(userSeasonId)}`),
           fetch('/api/categories'),
         ]);
 
@@ -93,11 +106,20 @@ export default function PlayerLeaderboardPage() {
         ]);
 
         if (categoriesData.success) {
-          setCategories(categoriesData.data);
+          setCategories(categoriesData.data || []);
         }
 
         if (teamsData.success) {
-          setTeams(teamsData.data);
+          const rawTeams = Array.isArray(teamsData.data)
+            ? teamsData.data
+            : (teamsData.data?.teams || []);
+          const normalizedTeams: Team[] = rawTeams
+            .map((entry: any) => ({
+              id: entry.team?.id || entry.team_id || entry.id || '',
+              team_name: entry.team?.name || entry.team_name || entry.name || 'Unknown Team',
+            }))
+            .filter((t: Team) => Boolean(t.id));
+          setTeams(normalizedTeams);
         }
       } catch (error: any) {
         console.error('Error fetching data:', error);
@@ -107,7 +129,7 @@ export default function PlayerLeaderboardPage() {
     };
 
     fetchData();
-  }, [user]);
+  }, [user, userSeasonId]);
 
   // Process player stats data from Neon when it arrives
   useEffect(() => {
@@ -119,7 +141,12 @@ export default function PlayerLeaderboardPage() {
     
     const playersData: PlayerStats[] = playerStatsData.map((data: any) => {
       const winRate = data.matches_played > 0 ? (data.wins / data.matches_played) * 100 : 0;
-      const categoryColor = categories.find(c => c.id === data.category_id)?.color;
+      const rawCat = String(data.category || data.category_name || '').trim();
+      const matchedCat = categories.find(
+        (c) =>
+          (data.category_id && c.id === data.category_id) ||
+          (rawCat && c.name?.trim().toUpperCase() === rawCat.toUpperCase())
+      );
       
       return {
         id: data.id,
@@ -127,9 +154,9 @@ export default function PlayerLeaderboardPage() {
         name: data.player_name,
         team_id: data.team_id,
         team_name: data.team || 'Unassigned',
-        category_id: data.category_id,
-        category_name: data.category || 'Unknown',
-        category_color: categoryColor,
+        category_id: matchedCat?.id || data.category_id || rawCat,
+        category_name: matchedCat?.name || rawCat || 'Unknown',
+        category_color: matchedCat?.color,
         matches_played: data.matches_played || 0,
         wins: data.wins || 0,
         draws: data.draws || 0,
@@ -163,9 +190,15 @@ export default function PlayerLeaderboardPage() {
 
     // Category filter
     if (categoryFilter === 'unassigned') {
-      filtered = filtered.filter((p) => !p.category_id);
+      filtered = filtered.filter((p) => !p.category_id && !p.category_name);
     } else if (categoryFilter) {
-      filtered = filtered.filter((p) => p.category_id === categoryFilter);
+      const selectedCat = categories.find((c) => c.id === categoryFilter);
+      const selectedNameUpper = selectedCat?.name?.trim().toUpperCase() || '';
+      filtered = filtered.filter(
+        (p) =>
+          p.category_id === categoryFilter ||
+          (selectedNameUpper && String(p.category_name || '').trim().toUpperCase() === selectedNameUpper)
+      );
     }
 
     // Sort
@@ -235,7 +268,7 @@ export default function PlayerLeaderboardPage() {
     }
   };
 
-  if (loading || isLoading) {
+  if (loading || isLoading || statsLoading) {
     return (
       <div className="min-h-screen flex items-center justify-center">
         <div className="text-center">
@@ -260,7 +293,13 @@ export default function PlayerLeaderboardPage() {
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-8 gap-4">
         <div>
           <h1 className="text-3xl md:text-4xl font-bold gradient-text">Player Leaderboard</h1>
-          <p className="text-gray-500 mt-1">View player statistics and rankings</p>
+          <p className="text-gray-500 mt-1">
+            {showOverall
+              ? 'Overall Season (All Tournaments) - Player statistics and rankings'
+              : tournament?.tournament_name
+                ? `${tournament.tournament_name} - Player statistics and rankings`
+                : 'View player statistics and rankings'}
+          </p>
           <Link
             href="/dashboard/committee/team-management"
             className="inline-flex items-center mt-2 text-[#0066FF] hover:text-[#0052CC]"
@@ -271,7 +310,29 @@ export default function PlayerLeaderboardPage() {
             Back to Team Management
           </Link>
         </div>
-        <div>
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+          <div className="inline-flex rounded-xl border border-gray-200 bg-white p-1 shadow-sm">
+            <button
+              type="button"
+              onClick={() => setShowOverall(false)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all inline-flex items-center gap-1.5 ${
+                !showOverall ? 'bg-[#0066FF] text-white shadow-sm' : 'text-gray-600 hover:text-gray-900'
+              }`}
+            >
+              <Trophy className="w-3.5 h-3.5" />
+              {tournament?.tournament_name || 'Tournament'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowOverall(true)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all inline-flex items-center gap-1.5 ${
+                showOverall ? 'bg-[#0066FF] text-white shadow-sm' : 'text-gray-600 hover:text-gray-900'
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5" />
+              Overall Season
+            </button>
+          </div>
           <TournamentSelector />
         </div>
       </div>

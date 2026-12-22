@@ -1,12 +1,12 @@
 'use client';
 
 import { GloveIcon } from '@/components/ui/CustomIcons';
-import { Trophy, Crown, Star, Activity, Shield, Medal } from 'lucide-react';
+import { Trophy, Crown, Star, Activity, Shield, Medal, Globe } from 'lucide-react';
 
 import { useAuth } from '@/contexts/AuthContext';
 import { useTournamentContext } from '@/contexts/TournamentContext';
 import { useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 
 import { usePermissions } from '@/hooks/usePermissions';
@@ -31,7 +31,7 @@ interface PlayerAward {
   points: number;
 }
 
-type AwardType = 'golden-boot' | 'golden-glove' | 'golden-ball' | 'legend-category' | 'classic-category' | 'overall';
+type AwardType = 'golden-boot' | 'golden-glove' | 'golden-ball' | 'overall' | `cat:${string}`;
 
 export default function PlayerAwardsPage() {
   const { user, loading } = useAuth();
@@ -43,12 +43,26 @@ export default function PlayerAwardsPage() {
   const { data: tournament } = useTournament(selectedTournamentId);
   
   const [activeTab, setActiveTab] = useState<AwardType>('golden-boot');
+  const [showOverall, setShowOverall] = useState(false);
   const [players, setPlayers] = useState<PlayerAward[]>([]);
+  const prevTournamentIdRef = useRef<string | null>(selectedTournamentId);
+
+  useEffect(() => {
+    if (
+      prevTournamentIdRef.current !== null &&
+      selectedTournamentId &&
+      prevTournamentIdRef.current !== selectedTournamentId
+    ) {
+      setShowOverall(false);
+    }
+    prevTournamentIdRef.current = selectedTournamentId;
+  }, [selectedTournamentId]);
   
   // Use React Query hook for player stats from Neon - now tournament-aware
   const { data: playerStatsData, isLoading: statsLoading } = usePlayerStats({
-    tournamentId: selectedTournamentId || undefined,
-    seasonId: userSeasonId || '' // Fallback for backward compatibility
+    tournamentId: showOverall ? undefined : (selectedTournamentId || undefined),
+    seasonId: userSeasonId || '', // Fallback for backward compatibility
+    limit: 500,
   });
 
   useEffect(() => {
@@ -100,7 +114,7 @@ export default function PlayerAwardsPage() {
         clean_sheets: data.clean_sheets || 0,
         potm: data.motm_awards || 0,
         win_rate: winRate,
-        points: data.points || playerInfo.points || 0,
+        points: data.points ?? playerInfo.points ?? 0,
       };
     });
     
@@ -119,10 +133,60 @@ export default function PlayerAwardsPage() {
   }
 
 
+  const availableCategories = useMemo(() => {
+    const order = ['RED', 'BLACK', 'BLUE', 'WHITE', 'LEGEND', 'CLASSIC'];
+    const found = Array.from(
+      new Set(
+        players
+          .map((p) => String(p.category_name || '').trim().toUpperCase())
+          .filter((c) => c && c !== 'UNKNOWN')
+      )
+    );
+    return found.sort((a, b) => {
+      const ia = order.indexOf(a);
+      const ib = order.indexOf(b);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.localeCompare(b);
+    });
+  }, [players]);
+
+  const awardTabs: AwardType[] = useMemo(
+    () => [
+      'golden-boot',
+      'golden-glove',
+      'golden-ball',
+      ...availableCategories.map((c) => `cat:${c}` as AwardType),
+      'overall',
+    ],
+    [availableCategories]
+  );
+
+  useEffect(() => {
+    if (
+      activeTab.startsWith('cat:') &&
+      !availableCategories.includes(activeTab.slice(4))
+    ) {
+      setActiveTab('golden-boot');
+    }
+  }, [activeTab, availableCategories]);
+
   // Filter and sort players based on award type
   const getFilteredPlayers = (awardType: AwardType) => {
     let filtered = [...players];
     
+    if (awardType.startsWith('cat:')) {
+      const targetCat = awardType.slice(4).toUpperCase();
+      filtered = filtered
+        .filter(p => String(p.category_name || '').trim().toUpperCase() === targetCat)
+        .sort((a, b) => {
+          if (b.points !== a.points) return b.points - a.points;
+          return b.win_rate - a.win_rate;
+        });
+      return filtered.slice(0, 20);
+    }
+
     switch (awardType) {
       case 'golden-boot':
         // Top goal scorers (minimum 1 goal)
@@ -145,33 +209,13 @@ export default function PlayerAwardsPage() {
         break;
         
       case 'golden-ball':
-        // Most points earned this season
+        // Most points earned
         filtered = filtered
           .filter(p => p.matches_played > 0)
           .sort((a, b) => {
             if (b.points !== a.points) return b.points - a.points;
             if (b.win_rate !== a.win_rate) return b.win_rate - a.win_rate;
             return b.matches_played - a.matches_played;
-          });
-        break;
-        
-      case 'legend-category':
-        // Legend category players sorted by points
-        filtered = filtered
-          .filter(p => p.category_name?.toLowerCase().includes('legend'))
-          .sort((a, b) => {
-            if (b.points !== a.points) return b.points - a.points;
-            return b.win_rate - a.win_rate;
-          });
-        break;
-        
-      case 'classic-category':
-        // Classic category players sorted by points
-        filtered = filtered
-          .filter(p => p.category_name?.toLowerCase().includes('classic'))
-          .sort((a, b) => {
-            if (b.points !== a.points) return b.points - a.points;
-            return b.win_rate - a.win_rate;
           });
         break;
         
@@ -193,48 +237,53 @@ export default function PlayerAwardsPage() {
   const filteredPlayers = getFilteredPlayers(activeTab);
 
   const getAwardIcon = (awardType: AwardType) => {
+    if (awardType.startsWith('cat:')) {
+      return <Crown className="w-4 h-4 inline-block text-amber-500 fill-amber-500 mr-1 align-text-bottom" />;
+    }
     switch (awardType) {
       case 'golden-boot': return <Activity className="w-3.5 h-3.5 text-red-500 inline-block" />;
       case 'golden-glove': return <Activity className="w-3.5 h-3.5 text-yellow-500 inline-block" />;
       case 'golden-ball': return <Star className="w-4 h-4 inline-block text-amber-400 fill-amber-400 mr-1 align-text-bottom" />;
-      case 'legend-category': return <Crown className="w-4 h-4 inline-block text-amber-500 fill-amber-500 mr-1 align-text-bottom" />;
-      case 'classic-category': return <Medal className="w-4 h-4 inline-block text-amber-500 mr-1 align-text-bottom" />;
       case 'overall': return <Trophy className="w-4 h-4 inline-block text-amber-500 mr-1 align-text-bottom" />;
       default: return <Trophy className="w-4 h-4 inline-block text-slate-400 mr-1 align-text-bottom" />;
     }
   };
 
   const getAwardTitle = (awardType: AwardType) => {
+    if (awardType.startsWith('cat:')) {
+      return `${awardType.slice(4)} Category`;
+    }
     switch (awardType) {
       case 'golden-boot': return 'Golden Boot';
       case 'golden-glove': return 'Golden Glove';
       case 'golden-ball': return 'Golden Ball';
-      case 'legend-category': return 'Legend Category';
-      case 'classic-category': return 'Classic Category';
       case 'overall': return 'Overall Ranking';
       default: return 'Awards';
     }
   };
 
   const getAwardDescription = (awardType: AwardType) => {
+    const scope = showOverall
+      ? 'this season (all tournaments)'
+      : tournament?.tournament_name || 'selected tournament';
+    if (awardType.startsWith('cat:')) {
+      return `Top performers in ${awardType.slice(4)} category (${scope})`;
+    }
     switch (awardType) {
-      case 'golden-boot': return 'Top goal scorers this season';
-      case 'golden-glove': return 'Most clean sheets (defensive excellence)';
-      case 'golden-ball': return 'Player with most points this season';
-      case 'legend-category': return 'Top performers in Legend category';
-      case 'classic-category': return 'Top performers in Classic category';
-      case 'overall': return 'Overall player rankings by performance';
+      case 'golden-boot': return `Top goal scorers in ${scope}`;
+      case 'golden-glove': return `Most clean sheets in ${scope}`;
+      case 'golden-ball': return `Players with most points in ${scope}`;
+      case 'overall': return `Overall player rankings by performance in ${scope}`;
       default: return '';
     }
   };
 
   const getPrimaryMetric = (player: PlayerAward, awardType: AwardType) => {
+    if (awardType.startsWith('cat:')) return `${player.points} Points`;
     switch (awardType) {
       case 'golden-boot': return `${player.goals} Goals`;
       case 'golden-glove': return `${player.clean_sheets} Clean Sheets`;
       case 'golden-ball': return `${player.points} Points`;
-      case 'legend-category': return `${player.points} Points`;
-      case 'classic-category': return `${player.points} Points`;
       case 'overall': return `${player.points} Points`;
       default: return '';
     }
@@ -269,7 +318,29 @@ export default function PlayerAwardsPage() {
             </Link>
           </div>
         </div>
-        <div>
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+          <div className="inline-flex rounded-xl border border-gray-200 bg-white p-1 shadow-sm">
+            <button
+              type="button"
+              onClick={() => setShowOverall(false)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all inline-flex items-center gap-1.5 ${
+                !showOverall ? 'bg-[#0066FF] text-white shadow-sm' : 'text-gray-600 hover:text-gray-900'
+              }`}
+            >
+              <Trophy className="w-3.5 h-3.5" />
+              {tournament?.tournament_name || 'Tournament'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowOverall(true)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all inline-flex items-center gap-1.5 ${
+                showOverall ? 'bg-[#0066FF] text-white shadow-sm' : 'text-gray-600 hover:text-gray-900'
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5" />
+              Overall Season
+            </button>
+          </div>
           <TournamentSelector />
         </div>
       </div>
@@ -278,7 +349,7 @@ export default function PlayerAwardsPage() {
       <div className="mb-6">
         <div className="border-b border-gray-200">
           <nav className="-mb-px flex space-x-1 overflow-x-auto">
-            {(['golden-boot', 'golden-glove', 'golden-ball', 'legend-category', 'classic-category', 'overall'] as AwardType[]).map((award) => (
+            {awardTabs.map((award) => (
               <button
                 key={award}
                 onClick={() => setActiveTab(award)}

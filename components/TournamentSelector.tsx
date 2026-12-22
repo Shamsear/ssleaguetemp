@@ -9,9 +9,10 @@ export default function TournamentSelector() {
   const { userSeasonId, user } = usePermissions();
   const { selectedTournamentId, setSelectedTournamentId, seasonId, setSeasonId } = useTournamentContext();
   
-  // For team users, get their registered season from context/localStorage
-  // For committee admins, use userSeasonId from permissions
-  const effectiveSeasonId = user?.role === 'team' ? seasonId : userSeasonId;
+  // For team users, prefer registered season from context/localStorage;
+  // for committee/super_admin, prefer userSeasonId with fallback to context seasonId
+  const effectiveSeasonId =
+    user?.role === 'team' ? (seasonId || userSeasonId) : (userSeasonId || seasonId);
   
   // Load tournaments for current season
   const { data: tournaments, isLoading } = useTournaments({

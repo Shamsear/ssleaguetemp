@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getTournamentDb } from '@/lib/neon/tournament-config';
 import { adminDb } from '@/lib/neon/admin-db-wrapper';
-import { resolveSideGoalBreakdown } from '@/lib/tournament/triple-threat-engine';
+import {
+  calculateAverageCategoryPoints,
+  resolveSideGoalBreakdown,
+} from '@/lib/tournament/triple-threat-engine';
 
 /**
  * GET /api/team/player-stats
@@ -24,6 +27,7 @@ export async function GET(request: NextRequest) {
     const userId = auth.userId!;
     const { searchParams } = new URL(request.url);
     const seasonId = searchParams.get('season_id');
+    const tournamentId = searchParams.get('tournament_id');
     const fromRound = parseInt(searchParams.get('from_round') || '1');
     const toRound = parseInt(searchParams.get('to_round') || '999');
 
@@ -143,44 +147,103 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    // Calculate stats from matchups table for the selected round range (supports Co-op player arrays & per-player goals)
+    // Calculate stats from matchups table for the selected round range & optional tournament (supports Co-op player arrays & per-player goals)
     let statsFromMatchups: any[] = [];
+    const usesCategoryPoints = seasonNum >= 18;
+    const isTournamentFiltered = Boolean(tournamentId && tournamentId !== 'overall');
+
     try {
       const teamPlayerIds = playerInfo.map((p) => String(p.player_id)).filter(Boolean);
       if (teamPlayerIds.length > 0) {
-        const rawMatchups = await sql`
-          SELECT m.*
-          FROM matchups m
-          JOIN fixtures f ON m.fixture_id = f.id
-          WHERE m.season_id = ${seasonId}
-            AND m.round_number >= ${fromRound}
-            AND m.round_number <= ${toRound}
-            AND f.status = 'completed'
-            AND m.home_goals IS NOT NULL
-            AND m.away_goals IS NOT NULL
-            AND (m.is_null IS NOT TRUE)
-            AND (
-              m.home_player_id = ANY(${teamPlayerIds})
-              OR m.away_player_id = ANY(${teamPlayerIds})
-              OR COALESCE(m.home_player_ids, ARRAY[]::text[]) && ${teamPlayerIds}::text[]
-              OR COALESCE(m.away_player_ids, ARRAY[]::text[]) && ${teamPlayerIds}::text[]
-            )
-        `;
+        const playerCategoryMap = new Map<string, string>();
+        if (usesCategoryPoints) {
+          const catRows = await sql`
+            SELECT player_id, category FROM realplayerstats WHERE season_id = ${seasonId}
+          `;
+          (catRows || []).forEach((r: any) => {
+            if (r.player_id && r.category) {
+              playerCategoryMap.set(String(r.player_id), String(r.category));
+            }
+          });
+        }
+
+        const rawMatchups = isTournamentFiltered
+          ? await sql`
+              SELECT m.*,
+                p_home.category as home_category,
+                p_away.category as away_category
+              FROM matchups m
+              JOIN fixtures f ON m.fixture_id = f.id
+              LEFT JOIN realplayerstats p_home ON m.home_player_id = p_home.player_id AND p_home.season_id = ${seasonId}
+              LEFT JOIN realplayerstats p_away ON m.away_player_id = p_away.player_id AND p_away.season_id = ${seasonId}
+              WHERE f.tournament_id = ${tournamentId}
+                AND m.season_id = ${seasonId}
+                AND m.round_number >= ${fromRound}
+                AND m.round_number <= ${toRound}
+                AND (f.status = 'completed' OR f.status = 'cancelled' OR f.result = 'null')
+                AND m.home_goals IS NOT NULL
+                AND m.away_goals IS NOT NULL
+                AND (m.is_null IS NOT TRUE)
+                AND (
+                  m.home_player_id = ANY(${teamPlayerIds})
+                  OR m.away_player_id = ANY(${teamPlayerIds})
+                  OR COALESCE(m.home_player_ids, ARRAY[]::text[]) && ${teamPlayerIds}::text[]
+                  OR COALESCE(m.away_player_ids, ARRAY[]::text[]) && ${teamPlayerIds}::text[]
+                )
+            `
+          : await sql`
+              SELECT m.*,
+                p_home.category as home_category,
+                p_away.category as away_category
+              FROM matchups m
+              JOIN fixtures f ON m.fixture_id = f.id
+              LEFT JOIN realplayerstats p_home ON m.home_player_id = p_home.player_id AND p_home.season_id = ${seasonId}
+              LEFT JOIN realplayerstats p_away ON m.away_player_id = p_away.player_id AND p_away.season_id = ${seasonId}
+              WHERE m.season_id = ${seasonId}
+                AND m.round_number >= ${fromRound}
+                AND m.round_number <= ${toRound}
+                AND (f.status = 'completed' OR f.status = 'cancelled' OR f.result = 'null')
+                AND m.home_goals IS NOT NULL
+                AND m.away_goals IS NOT NULL
+                AND (m.is_null IS NOT TRUE)
+                AND (
+                  m.home_player_id = ANY(${teamPlayerIds})
+                  OR m.away_player_id = ANY(${teamPlayerIds})
+                  OR COALESCE(m.home_player_ids, ARRAY[]::text[]) && ${teamPlayerIds}::text[]
+                  OR COALESCE(m.away_player_ids, ARRAY[]::text[]) && ${teamPlayerIds}::text[]
+                )
+            `;
 
         const aggMap = new Map<string, any>();
         const teamIdSet = new Set(teamPlayerIds);
         for (const m of rawMatchups) {
+          const homeSide = resolveSideGoalBreakdown(m, 'home');
+          const awaySide = resolveSideGoalBreakdown(m, 'away');
+
           for (const side of ['home', 'away'] as const) {
-            const breakdown = resolveSideGoalBreakdown(m, side);
+            const breakdown = side === 'home' ? homeSide : awaySide;
+            const oppSide = side === 'home' ? awaySide : homeSide;
+            const oppCats = oppSide.players.map(
+              (op) =>
+                playerCategoryMap.get(op.id) ||
+                (side === 'home' ? m.away_category : m.home_category) ||
+                'RED'
+            );
+
             const teamGD = breakdown.teamGoalsScored - breakdown.teamGoalsConceded;
-            const win = teamGD > 0 ? 1 : 0;
-            const draw = teamGD === 0 ? 1 : 0;
-            const loss = teamGD < 0 ? 1 : 0;
+            const outcome: 'win' | 'draw' | 'loss' =
+              teamGD > 0 ? 'win' : teamGD === 0 ? 'draw' : 'loss';
+            const win = outcome === 'win' ? 1 : 0;
+            const draw = outcome === 'draw' ? 1 : 0;
+            const loss = outcome === 'loss' ? 1 : 0;
             const cs = breakdown.teamGoalsConceded === 0 ? 1 : 0;
-            const calcPts = win ? 8 : draw ? 4 : 1;
 
             for (const p of breakdown.players) {
               if (!teamIdSet.has(p.id)) continue;
+              const matchPoints = usesCategoryPoints
+                ? calculateAverageCategoryPoints(oppCats, outcome)
+                : Math.max(-5, Math.min(5, p.goalsScored - breakdown.teamGoalsConceded));
+
               const prev = aggMap.get(p.id) || {
                 player_id: p.id,
                 matches_played: 0,
@@ -201,7 +264,7 @@ export async function GET(request: NextRequest) {
               prev.draws += draw;
               prev.losses += loss;
               prev.clean_sheets += cs;
-              prev.calculated_points += calcPts;
+              prev.calculated_points += matchPoints;
               aggMap.set(p.id, prev);
             }
           }
@@ -214,10 +277,13 @@ export async function GET(request: NextRequest) {
     }
 
     // Merge player info with calculated stats
+    const isFilteredRange = fromRound > 1 || toRound < 999;
+    const useCalculatedPoints = isFilteredRange || isTournamentFiltered;
     const players = playerInfo.map(player => {
       const stats = statsFromMatchups.find(s => s.player_id === player.player_id || s.player_season_id === player.id);
-      const isFilteredRange = fromRound > 1 || toRound < 999;
-      const displayPoints = isFilteredRange ? Number(stats?.calculated_points || 0) : Number(player.total_points || stats?.calculated_points || 0);
+      const displayPoints = useCalculatedPoints
+        ? Number(stats?.calculated_points ?? 0)
+        : Number(player.total_points ?? stats?.calculated_points ?? 0);
 
       return {
         id: player.id,

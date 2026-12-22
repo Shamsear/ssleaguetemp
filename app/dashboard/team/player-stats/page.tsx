@@ -1,12 +1,15 @@
 'use client';
 
 import { GloveIcon, SoccerBallIcon } from '@/components/ui/CustomIcons';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
+import { useTournamentContext } from '@/contexts/TournamentContext';
+import { useTournament } from '@/hooks/useTournaments';
+import TournamentSelector from '@/components/TournamentSelector';
 import { useRouter } from 'next/navigation';
 import { fetchWithTokenRefresh } from '@/lib/token-refresh';
 import Link from 'next/link';
-import { ArrowLeft, BarChart2, Calendar, ClipboardList, Search, User } from 'lucide-react';
+import { ArrowLeft, BarChart2, Calendar, ClipboardList, Globe, Search, Trophy, User } from 'lucide-react';
 import { db } from '@/lib/firebase/client';
 
 import { normalizeStr } from '@/lib/utils/normalizeStr';
@@ -65,7 +68,22 @@ const getCategoryColor = (category: string) => {
 
 export default function TeamPlayerStatsPage() {
   const { user, loading: authLoading } = useAuth();
+  const { selectedTournamentId, setSeasonId } = useTournamentContext();
+  const { data: tournament } = useTournament(selectedTournamentId);
   const router = useRouter();
+  const [showOverall, setShowOverall] = useState(false);
+  const prevTournamentIdRef = useRef<string | null>(selectedTournamentId);
+
+  useEffect(() => {
+    if (
+      prevTournamentIdRef.current !== null &&
+      selectedTournamentId &&
+      prevTournamentIdRef.current !== selectedTournamentId
+    ) {
+      setShowOverall(false);
+    }
+    prevTournamentIdRef.current = selectedTournamentId;
+  }, [selectedTournamentId]);
   const [players, setPlayers] = useState<PlayerStats[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
@@ -120,6 +138,7 @@ export default function TeamPlayerStatsPage() {
           
           setSeasons([{ id: activeSeasonId, name: activeSeasonName || activeSeasonId }]);
           setSelectedSeason(activeSeasonId);
+          setSeasonId(activeSeasonId);
         }
       } catch (error: any) {
         console.error('Error loading team season:', error);
@@ -137,7 +156,9 @@ export default function TeamPlayerStatsPage() {
     if (user && selectedSeason) {
       loadPlayers();
     }
-  }, [user, selectedSeason]);
+  }, [user, selectedSeason, selectedTournamentId, showOverall]);
+
+  const activeTournamentFilter = !showOverall && selectedTournamentId ? selectedTournamentId : null;
 
   const loadPlayers = async () => {
     if (!selectedSeason) {
@@ -147,7 +168,10 @@ export default function TeamPlayerStatsPage() {
     
     setLoading(true);
     try {
-      const response = await fetchWithTokenRefresh(`/api/committee/player-stats?season_id=${selectedSeason}`);
+      const tournamentParam = activeTournamentFilter
+        ? `&tournament_id=${encodeURIComponent(activeTournamentFilter)}`
+        : '';
+      const response = await fetchWithTokenRefresh(`/api/committee/player-stats?season_id=${selectedSeason}${tournamentParam}`);
       if (response.ok) {
         const data = await response.json();
         console.log('[Player Stats Page] Loaded players:', data.players?.length);
@@ -155,6 +179,8 @@ export default function TeamPlayerStatsPage() {
           console.log('[Player Stats Page] First player base_points:', data.players[0].base_points);
         }
         setPlayers(data.players || []);
+        setMatchdayStats(new Map());
+        setExpandedPlayer(null);
         
         // Load total points for all players
         loadAllPlayerTotalPoints(data.players || []);
@@ -168,11 +194,14 @@ export default function TeamPlayerStatsPage() {
 
   const loadAllPlayerTotalPoints = async (playersList: PlayerStats[]) => {
     const newPlayerTotalPoints = new Map<string, number>();
+    const tournamentParam = activeTournamentFilter
+      ? `&tournament_id=${encodeURIComponent(activeTournamentFilter)}`
+      : '';
     
     // Load total points for each player in parallel
     const promises = playersList.map(async (player) => {
       try {
-        const response = await fetchWithTokenRefresh(`/api/committee/player-matchday-stats?player_id=${player.id}&season_id=${selectedSeason}`);
+        const response = await fetchWithTokenRefresh(`/api/committee/player-matchday-stats?player_id=${player.id}&season_id=${selectedSeason}${tournamentParam}`);
         if (response.ok) {
           const data = await response.json();
           newPlayerTotalPoints.set(player.id, data.totalPoints || 0);
@@ -195,7 +224,10 @@ export default function TeamPlayerStatsPage() {
 
     setLoadingMatchday(playerId);
     try {
-      const response = await fetchWithTokenRefresh(`/api/committee/player-matchday-stats?player_id=${playerId}&season_id=${selectedSeason}`);
+      const tournamentParam = activeTournamentFilter
+        ? `&tournament_id=${encodeURIComponent(activeTournamentFilter)}`
+        : '';
+      const response = await fetchWithTokenRefresh(`/api/committee/player-matchday-stats?player_id=${playerId}&season_id=${selectedSeason}${tournamentParam}`);
       if (response.ok) {
         const data = await response.json();
         const newMatchdayStats = new Map(matchdayStats);
@@ -317,8 +349,8 @@ export default function TeamPlayerStatsPage() {
           </div>
         </div>
 
-        {/* Season & Search Filter Container */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        {/* Season, Tournament & Search Filter Container */}
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Season Indicator */}
           <div className="console-card bg-white border border-slate-200/60 rounded-2xl p-5 sm:p-6 shadow-sm font-mono flex flex-col justify-between">
             <div className="flex items-center gap-2 mb-3">
@@ -337,6 +369,43 @@ export default function TeamPlayerStatsPage() {
                 </span>
               </div>
             )}
+          </div>
+
+          {/* Tournament Filter */}
+          <div className="console-card bg-white border border-slate-200/60 rounded-2xl p-5 sm:p-6 shadow-sm font-mono flex flex-col justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2 mb-3">
+                <Trophy className="w-4 h-4 text-amber-500" />
+                <h3 className="text-xs font-extrabold text-slate-800 uppercase tracking-wider">Tournament Scope</h3>
+              </div>
+              <TournamentSelector />
+            </div>
+            <div className="flex gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setShowOverall(false)}
+                className={`px-3 py-1.5 rounded-xl text-[11px] font-mono uppercase font-extrabold tracking-wider transition-all cursor-pointer inline-flex items-center gap-1.5 ${
+                  !showOverall
+                    ? 'bg-slate-800 text-amber-400 border border-slate-900 shadow-sm'
+                    : 'bg-slate-50 text-slate-500 hover:text-slate-800 border border-slate-200/60'
+                }`}
+              >
+                <Trophy className="w-3.5 h-3.5" />
+                {tournament?.tournament_name || 'Tournament'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowOverall(true)}
+                className={`px-3 py-1.5 rounded-xl text-[11px] font-mono uppercase font-extrabold tracking-wider transition-all cursor-pointer inline-flex items-center gap-1.5 ${
+                  showOverall
+                    ? 'bg-slate-800 text-amber-400 border border-slate-900 shadow-sm'
+                    : 'bg-slate-50 text-slate-500 hover:text-slate-800 border border-slate-200/60'
+                }`}
+              >
+                <Globe className="w-3.5 h-3.5" />
+                Overall Season
+              </button>
+            </div>
           </div>
 
           {/* Search Card */}

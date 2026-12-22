@@ -423,7 +423,7 @@ export async function POST(request: NextRequest) {
       VALUES (
         ${statsId}, ${player_id}, ${season_id}, ${tournament_id}, ${player_name}, ${team}, ${team_id}, ${category},
         ${matches_played}, ${goals_scored}, ${assists}, ${wins}, ${draws}, ${losses},
-        ${clean_sheets}, ${motm_awards}, ${points}, ${star_rating}
+        ${clean_sheets}, ${motm_awards}, ${points}
       )
       ON CONFLICT (player_id, tournament_id) DO UPDATE
       SET matches_played = EXCLUDED.matches_played,

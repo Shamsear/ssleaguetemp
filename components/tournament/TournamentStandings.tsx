@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import LeagueStandingsTable from './LeagueStandingsTable';
 import GroupStageStandings from './GroupStageStandings';
 import { AlertTriangle, BarChart2, Target, Trophy, Medal } from 'lucide-react';
@@ -19,9 +19,21 @@ export default function TournamentStandings({ tournamentId, currentUserId }: Tou
   const [activeTab, setActiveTab] = useState<'standings' | 'knockout'>('standings');
   const [selectedRound, setSelectedRound] = useState<number | null>(null);
   const [availableRounds, setAvailableRounds] = useState<number[]>([]);
+  const prevTournamentIdRef = useRef<string>(tournamentId);
 
   useEffect(() => {
     if (!tournamentId) return;
+
+    const tournamentChanged = prevTournamentIdRef.current !== tournamentId;
+    if (tournamentChanged) {
+      prevTournamentIdRef.current = tournamentId;
+      if (selectedRound !== null) {
+        setSelectedRound(null);
+      }
+      setAvailableRounds([]);
+    }
+
+    const effectiveRound = tournamentChanged ? null : selectedRound;
 
     const fetchStandings = async () => {
       try {
@@ -29,8 +41,8 @@ export default function TournamentStandings({ tournamentId, currentUserId }: Tou
         setError(null);
 
         // Build URL with optional round filter
-        const url = selectedRound 
-          ? `/api/tournaments/${tournamentId}/standings?upToRound=${selectedRound}`
+        const url = effectiveRound 
+          ? `/api/tournaments/${tournamentId}/standings?upToRound=${effectiveRound}`
           : `/api/tournaments/${tournamentId}/standings`;
         
         const response = await fetch(url);

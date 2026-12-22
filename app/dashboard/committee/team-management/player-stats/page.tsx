@@ -4,13 +4,13 @@ import { GloveIcon } from '@/components/ui/CustomIcons';
 import { useAuth } from '@/contexts/AuthContext';
 import { useTournamentContext } from '@/contexts/TournamentContext';
 import { useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePermissions } from '@/hooks/usePermissions';
 import { usePlayerStats } from '@/hooks';
 import { useTournament } from '@/hooks/useTournaments';
 import TournamentSelector from '@/components/TournamentSelector';
-import { ArrowLeft, TrendingUp, Activity, Trophy, Download, Search, Award, Shield, Star, Crown, ChevronRight, Info, CheckCircle, X, Flame, BarChart2 } from 'lucide-react';
+import { ArrowLeft, TrendingUp, Activity, Trophy, Download, Search, Award, Shield, Star, Crown, ChevronRight, Info, CheckCircle, X, Flame, BarChart2, Globe } from 'lucide-react';
 import { normalizeStr } from '@/lib/utils/normalizeStr';
 import AuthGuard from '@/components/auth/AuthGuard';
 
@@ -48,12 +48,25 @@ export default function PlayerStatsPage() {
   const [playerStats, setPlayerStats] = useState<PlayerStats[]>([]);
   const [filteredPlayers, setFilteredPlayers] = useState<PlayerStats[]>([]);
   const [activeTab, setActiveTab] = useState<TabType>('all');
-  const [roundRange, setRoundRange] = useState<string>('all');
+  const [showOverall, setShowOverall] = useState(false);
+  const prevTournamentIdRef = useRef<string | null>(selectedTournamentId);
 
-  // Use React Query hook for player stats from Neon - fetches from player_seasons table
+  useEffect(() => {
+    if (
+      prevTournamentIdRef.current !== null &&
+      selectedTournamentId &&
+      prevTournamentIdRef.current !== selectedTournamentId
+    ) {
+      setShowOverall(false);
+    }
+    prevTournamentIdRef.current = selectedTournamentId;
+  }, [selectedTournamentId]);
+
+  // Use React Query hook for player stats from Neon
   const { data: playerStatsData, isLoading: statsLoading, isFetching } = usePlayerStats({
-    tournamentId: selectedTournamentId || undefined,
+    tournamentId: showOverall ? undefined : (selectedTournamentId || undefined),
     seasonId: userSeasonId || '',
+    limit: 500,
   });
   
   console.log('[Player Stats Page] Stats loading:', statsLoading, 'Fetching:', isFetching, 'Data count:', playerStatsData?.length || 0);
@@ -272,7 +285,29 @@ export default function PlayerStatsPage() {
               <TrendingUp className="w-3.5 h-3.5 text-slate-600" /> View Team Standings
             </Link>
           </div>
-          <div>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
+              <button
+                type="button"
+                onClick={() => setShowOverall(false)}
+                className={`px-3 py-1.5 rounded-lg font-mono font-bold text-xs uppercase tracking-wider transition-all cursor-pointer inline-flex items-center gap-1.5 ${
+                  !showOverall ? 'bg-slate-800 text-amber-400 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Trophy className="w-3.5 h-3.5" />
+                {tournament?.tournament_name || 'Tournament'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowOverall(true)}
+                className={`px-3 py-1.5 rounded-lg font-mono font-bold text-xs uppercase tracking-wider transition-all cursor-pointer inline-flex items-center gap-1.5 ${
+                  showOverall ? 'bg-slate-800 text-amber-400 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Globe className="w-3.5 h-3.5" />
+                Overall Season
+              </button>
+            </div>
             <TournamentSelector />
           </div>
         </div>
@@ -289,7 +324,9 @@ export default function PlayerStatsPage() {
                 Player Statistics
               </h1>
               <p className="text-xs text-slate-550 font-mono mt-1">
-                Detailed metrics for all players across active tournaments.
+                {showOverall
+                  ? 'Combined player statistics across all tournaments in the season.'
+                  : `Detailed metrics for ${tournament?.tournament_name || 'the selected tournament'}.`}
               </p>
             </div>
           </div>
@@ -456,7 +493,6 @@ export default function PlayerStatsPage() {
                 {activeTab === 'rankings' && 'Top 20 players by points'}
                 {activeTab === 'most-improved' && 'Top 10 players with highest points gain'}
                 {activeTab === 'all' && 'Detailed statistics for all players'}
-                {roundRange !== 'all' && ` (Rounds ${roundRange})`}
               </p>
             </div>
             <div className="text-[10px] text-slate-550 font-mono font-extrabold uppercase tracking-wider">

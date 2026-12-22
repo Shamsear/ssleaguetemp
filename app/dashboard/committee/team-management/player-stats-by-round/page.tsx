@@ -105,6 +105,16 @@ export default function PlayerStatsByRoundPage() {
   const [selectedRound, setSelectedRound] = useState<string>('all');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [maxRounds, setMaxRounds] = useState(0);
+  const [viewMode, setViewMode] = useState<'tournament' | 'full-season'>('tournament');
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const urlParams = new URLSearchParams(window.location.search);
+      if (urlParams.get('view') === 'full-season') {
+        setViewMode('full-season');
+      }
+    }
+  }, []);
   const [activeTab, setActiveTab] = useState<'all' | 'golden-boot' | 'golden-glove' | 'golden-ball' | 'top-20' | 'by-week'>('all');
   const [selectedWeeks, setSelectedWeeks] = useState<number[]>([1]);
 
@@ -220,6 +230,9 @@ export default function PlayerStatsByRoundPage() {
 
 
   useEffect(() => {
+    setSelectedRound('all');
+    setMaxRounds(0);
+
     const fetchMaxRounds = async () => {
       if (!selectedTournamentId) return;
 
@@ -230,6 +243,8 @@ export default function PlayerStatsByRoundPage() {
         if (result.fixtures && result.fixtures.length > 0) {
           const maxRound = Math.max(...result.fixtures.map((f: any) => f.round_number || 0));
           setMaxRounds(maxRound);
+        } else {
+          setMaxRounds(0);
         }
       } catch (err: any) {
         console.error('Error fetching rounds:', err);
@@ -290,9 +305,6 @@ export default function PlayerStatsByRoundPage() {
   useEffect(() => {
     const loadStats = async () => {
       if (!userSeasonId) return;
-      
-      const urlParams = new URLSearchParams(window.location.search);
-      const viewMode = urlParams.get('view');
 
       setIsLoading(true);
       try {
@@ -347,7 +359,7 @@ export default function PlayerStatsByRoundPage() {
     };
 
     loadStats();
-  }, [selectedTournamentId, userSeasonId, selectedRound, activeTab, selectedWeeks, roundsForSelectedWeeks]);
+  }, [selectedTournamentId, userSeasonId, selectedRound, activeTab, selectedWeeks, roundsForSelectedWeeks, viewMode]);
 
   // Filter players based on active tab
   let filteredPlayers = playerStats.filter((player) => {
@@ -530,10 +542,11 @@ export default function PlayerStatsByRoundPage() {
               <div className="flex gap-2 flex-wrap">
                 <button
                   onClick={() => {
-                    window.location.href = '/dashboard/committee/team-management/player-stats-by-round?view=full-season';
+                    setViewMode('full-season');
+                    router.replace('/dashboard/committee/team-management/player-stats-by-round?view=full-season', { scroll: false });
                   }}
                   className={`px-3 py-1.5 transition-all text-xs font-mono uppercase tracking-wider font-extrabold rounded-xl shadow-sm cursor-pointer ${
-                    new URLSearchParams(window.location.search).get('view') === 'full-season'
+                    viewMode === 'full-season'
                       ? 'bg-slate-800 text-amber-400 border border-slate-900 shadow-md'
                       : 'bg-slate-50 text-slate-500 hover:text-slate-800 hover:bg-slate-100 border border-slate-200/30'
                   }`}
@@ -542,10 +555,11 @@ export default function PlayerStatsByRoundPage() {
                 </button>
                 <button
                   onClick={() => {
-                    window.location.href = '/dashboard/committee/team-management/player-stats-by-round';
+                    setViewMode('tournament');
+                    router.replace('/dashboard/committee/team-management/player-stats-by-round', { scroll: false });
                   }}
                   className={`px-3 py-1.5 transition-all text-xs font-mono uppercase tracking-wider font-extrabold rounded-xl shadow-sm cursor-pointer ${
-                    new URLSearchParams(window.location.search).get('view') !== 'full-season'
+                    viewMode !== 'full-season'
                       ? 'bg-slate-800 text-amber-400 border border-slate-900 shadow-md'
                       : 'bg-slate-50 text-slate-500 hover:text-slate-800 hover:bg-slate-100 border border-slate-200/30'
                   }`}
@@ -555,7 +569,7 @@ export default function PlayerStatsByRoundPage() {
               </div>
             </div>
             <p className="text-[10px] text-slate-550 font-mono font-extrabold uppercase tracking-wider mt-3">
-              {new URLSearchParams(window.location.search).get('view') === 'full-season'
+              {viewMode === 'full-season'
                 ? 'Showing combined stats from all tournaments in the season'
                 : 'Showing stats for the selected tournament only'}
             </p>
@@ -563,7 +577,7 @@ export default function PlayerStatsByRoundPage() {
 
           {/* Tournament Selector */}
           <div className={`console-card bg-white border border-slate-200/60 rounded-2xl p-5 sm:p-6 shadow-sm font-mono flex flex-col justify-between transition-all duration-300 ${
-            new URLSearchParams(window.location.search).get('view') === 'full-season'
+            viewMode === 'full-season'
               ? 'opacity-40 pointer-events-none select-none'
               : ''
           }`}>
@@ -573,7 +587,7 @@ export default function PlayerStatsByRoundPage() {
                   <Trophy className="w-4 h-4 text-amber-500" />
                   <h3 className="text-xs font-extrabold text-slate-800 uppercase tracking-wider">Select Tournament</h3>
                 </div>
-                {new URLSearchParams(window.location.search).get('view') === 'full-season' && (
+                {viewMode === 'full-season' && (
                   <span className="text-[8px] bg-slate-100 text-slate-400 border border-slate-200 px-1.5 py-0.5 rounded font-mono uppercase font-bold tracking-wider">
                     Season View Active
                   </span>
@@ -582,7 +596,7 @@ export default function PlayerStatsByRoundPage() {
               <TournamentSelector />
             </div>
             <p className="text-[10px] text-slate-550 font-mono font-extrabold uppercase tracking-wider mt-3">
-              {new URLSearchParams(window.location.search).get('view') === 'full-season'
+              {viewMode === 'full-season'
                 ? 'Tournament selection is disabled during season view'
                 : 'Stats will filter by the active tournament'}
             </p>
