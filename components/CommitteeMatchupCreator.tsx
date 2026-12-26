@@ -24,6 +24,15 @@ interface Lineup {
     locked: boolean;
 }
 
+interface ExistingMatchupItem {
+    position?: number;
+    home_player_id?: string;
+    home_player_name?: string;
+    away_player_id?: string;
+    away_player_name?: string;
+    match_duration?: number;
+}
+
 interface MatchupCreatorProps {
     fixtureId: string;
     seasonId: string;
@@ -36,6 +45,7 @@ interface MatchupCreatorProps {
     onSuccess: () => void;
     onCancel: () => void;
     initialTeamToEdit?: 'home' | 'away'; // NEW: Auto-open lineup setter for this team
+    existingMatchups?: ExistingMatchupItem[];
 }
 
 export default function CommitteeMatchupCreator({
@@ -49,8 +59,10 @@ export default function CommitteeMatchupCreator({
     userName,
     onSuccess,
     onCancel,
-    initialTeamToEdit
+    initialTeamToEdit,
+    existingMatchups
 }: MatchupCreatorProps) {
+    const isEditing = Boolean(existingMatchups && existingMatchups.length > 0);
     const [homeLineup, setHomeLineup] = useState<Lineup | null>(null);
     const [awayLineup, setAwayLineup] = useState<Lineup | null>(null);
     const [homeNeedsLineup, setHomeNeedsLineup] = useState(false);
@@ -82,6 +94,24 @@ export default function CommitteeMatchupCreator({
     useEffect(() => {
         fetchLineups();
     }, []);
+
+    // Pre-populate existing matchups when editing
+    useEffect(() => {
+        if (!existingMatchups || existingMatchups.length === 0) return;
+        const normalized = existingMatchups
+            .filter((m) => m.home_player_id && m.away_player_id)
+            .map((m, idx) => ({
+                position: m.position ?? idx + 1,
+                home_player_id: String(m.home_player_id),
+                home_player_name: String(m.home_player_name || ''),
+                away_player_id: String(m.away_player_id),
+                away_player_name: String(m.away_player_name || ''),
+                match_duration: Number(m.match_duration) > 0 ? Number(m.match_duration) : 6,
+            }));
+        setSelectedMatchups(normalized);
+        setUsedHomePlayers(new Set(normalized.map((m) => m.home_player_id)));
+        setUsedAwayPlayers(new Set(normalized.map((m) => m.away_player_id)));
+    }, [existingMatchups]);
 
     // NEW: Auto-open lineup setter if initialTeamToEdit is provided
     useEffect(() => {
@@ -371,7 +401,7 @@ export default function CommitteeMatchupCreator({
                 body: JSON.stringify({
                     matchups: selectedMatchups,
                     created_by: userId,
-                    allow_overwrite: false
+                    allow_overwrite: isEditing
                 })
             });
 
@@ -379,7 +409,7 @@ export default function CommitteeMatchupCreator({
                 onSuccess();
             } else {
                 const errorData = await response.json();
-                setError(errorData.error || 'Failed to create matchups');
+                setError(errorData.message || errorData.error || (isEditing ? 'Failed to update matchups' : 'Failed to create matchups'));
             }
         } catch (err) {
             console.error('Error creating matchups:', err);
@@ -853,11 +883,11 @@ export default function CommitteeMatchupCreator({
                     {isSaving ? (
                         <>
                             <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div>
-                            Creating...
+                            {isEditing ? 'Updating...' : 'Creating...'}
                         </>
                     ) : (
                         <>
-                            <Swords className="w-4 h-4 inline mr-1" /> Create {selectedMatchups.length} Matchup{selectedMatchups.length !== 1 ? 's' : ''}
+                            <Swords className="w-4 h-4 inline mr-1" /> {isEditing ? 'Save' : 'Create'} {selectedMatchups.length} Matchup{selectedMatchups.length !== 1 ? 's' : ''}
                         </>
                     )}
                 </button>

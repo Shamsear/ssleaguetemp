@@ -2393,12 +2393,16 @@ export default function CommitteeFixtureDetailPage() {
                 awayTeamName={fixture.away_team_name}
                 userId={user.uid}
                 userName={(user as any)?.displayName || user.email || 'Committee Admin'}
+                existingMatchups={matchups}
                 onSuccess={() => {
+                  const wasEditing = matchups.length > 0;
                   setShowMatchupCreator(false);
                   showAlert({
                     type: 'success',
-                    title: 'Matchups Created',
-                    message: 'Matchups have been created successfully!'
+                    title: wasEditing ? 'Matchups Updated' : 'Matchups Created',
+                    message: wasEditing
+                      ? 'Matchups have been updated successfully!'
+                      : 'Matchups have been created successfully!'
                   });
                   fetchFixtureData(); // Reload data
                 }}
