@@ -23,9 +23,9 @@ export interface FixtureActionPermissions {
 
 /**
  * Resolves team/admin matchup & result action visibility across fixture phases:
- * - Matchup creation & editing are allowed for teams before `result_entry` (`home_fixture` / `fixture_entry`).
- * - Once `result_entry` begins, `Edit Matchups` is hidden for teams (substitutions happen in Result Entry)
- *   and both Home & Away teams can enter/edit fixture results.
+ * - Matchup creation is allowed for teams before `result_entry` (`home_fixture` / `fixture_entry`).
+ * - Matchup editing is allowed for participating teams before the fixture is closed (`home_fixture`, `fixture_entry`, `result_entry`).
+ * - During `result_entry`, both Home & Away teams can enter/edit fixture results.
  */
 export function resolveTeamFixtureActionPermissions(
   input: FixtureActionPermissionsInput
@@ -52,6 +52,8 @@ export function resolveTeamFixtureActionPermissions(
       allowedToEdit = isParticipantOrAdmin;
     } else if (phase === 'fixture_entry') {
       allowedToCreate = isParticipantOrAdmin;
+      allowedToEdit = isParticipantOrAdmin;
+    } else if (phase === 'result_entry') {
       allowedToEdit = isParticipantOrAdmin;
     }
   }

@@ -5,7 +5,7 @@ import {
 } from '@/lib/tournament/fixture-permissions';
 
 describe('resolveTeamFixtureActionPermissions', () => {
-  it('hides Edit Matchups and enables Enter Results for Away team in result_entry', () => {
+  it('enables Edit Matchups and Enter Results for Away team in result_entry', () => {
     const res = resolveTeamFixtureActionPermissions({
       phase: 'result_entry',
       fixtureStatus: 'active',
@@ -18,12 +18,12 @@ describe('resolveTeamFixtureActionPermissions', () => {
     expect(res).toEqual({
       isFixtureClosed: false,
       canCreateMatchups: false,
-      canEditMatchups: false,
+      canEditMatchups: true,
       canEnterResults: true,
     });
   });
 
-  it('hides Edit Matchups and enables Enter Results for Home team in result_entry', () => {
+  it('enables Edit Matchups and Enter Results for Home team in result_entry', () => {
     const res = resolveTeamFixtureActionPermissions({
       phase: 'result_entry',
       fixtureStatus: 'scheduled',
@@ -36,7 +36,7 @@ describe('resolveTeamFixtureActionPermissions', () => {
     expect(res).toEqual({
       isFixtureClosed: false,
       canCreateMatchups: false,
-      canEditMatchups: false,
+      canEditMatchups: true,
       canEnterResults: true,
     });
   });
