@@ -67,6 +67,10 @@ export function formatFixtureShareText(params: {
   const homeSubPenalties = matchups.reduce((sum, m) => sum + (m.home_sub_penalty ?? 0), 0);
   const awaySubPenalties = matchups.reduce((sum, m) => sum + (m.away_sub_penalty ?? 0), 0);
 
+  // Calculate per-match extra/fine goals (awarded directly to the team)
+  const homeExtraGoals = matchups.reduce((sum, m) => sum + (Number(m.home_extra_goals) || 0), 0);
+  const awayExtraGoals = matchups.reduce((sum, m) => sum + (Number(m.away_extra_goals) || 0), 0);
+
   const effectiveHomePenaltyGoals = Number(fixture.home_penalty_goals ?? homePenaltyGoals ?? 0);
   const effectiveAwayPenaltyGoals = Number(fixture.away_penalty_goals ?? awayPenaltyGoals ?? 0);
 
@@ -79,8 +83,8 @@ export function formatFixtureShareText(params: {
 
     matchups.forEach((m) => {
       if (m.home_goals !== null && m.away_goals !== null) {
-        const homeMatchupScore = (m.home_goals ?? 0) + (m.away_sub_penalty ?? 0);
-        const awayMatchupScore = (m.away_goals ?? 0) + (m.home_sub_penalty ?? 0);
+        const homeMatchupScore = (m.home_goals ?? 0) + (Number(m.home_extra_goals) || 0) + (m.away_sub_penalty ?? 0);
+        const awayMatchupScore = (m.away_goals ?? 0) + (Number(m.away_extra_goals) || 0) + (m.home_sub_penalty ?? 0);
 
         if (homeMatchupScore > awayMatchupScore) {
           homePoints += 3;
@@ -96,8 +100,8 @@ export function formatFixtureShareText(params: {
     homeTotalScore = homePoints + effectiveHomePenaltyGoals;
     awayTotalScore = awayPoints + effectiveAwayPenaltyGoals;
   } else {
-    homeTotalScore = homePlayerGoals + awaySubPenalties + effectiveHomePenaltyGoals;
-    awayTotalScore = awayPlayerGoals + homeSubPenalties + effectiveAwayPenaltyGoals;
+    homeTotalScore = homePlayerGoals + homeExtraGoals + awaySubPenalties + effectiveHomePenaltyGoals;
+    awayTotalScore = awayPlayerGoals + awayExtraGoals + homeSubPenalties + effectiveAwayPenaltyGoals;
   }
 
   const hasResults = matchups.some((m) => m.home_goals !== null);
@@ -118,6 +122,7 @@ export function formatFixtureShareText(params: {
     } else {
       const details: string[] = [];
       if (awaySubPenalties > 0) details.push(`   - Opponent Sub Penalties: +${awaySubPenalties}`);
+      if (homeExtraGoals > 0) details.push(`   - Extra/Fine Goals: +${homeExtraGoals}`);
       if (effectiveHomePenaltyGoals > 0) details.push(`   - Fine/Violation Goals: +${effectiveHomePenaltyGoals}`);
       if (details.length > 0) homeDetails = '\n' + details.join('\n');
     }
@@ -132,6 +137,7 @@ export function formatFixtureShareText(params: {
     } else {
       const details: string[] = [];
       if (homeSubPenalties > 0) details.push(`   - Opponent Sub Penalties: +${homeSubPenalties}`);
+      if (awayExtraGoals > 0) details.push(`   - Extra/Fine Goals: +${awayExtraGoals}`);
       if (effectiveAwayPenaltyGoals > 0) details.push(`   - Fine/Violation Goals: +${effectiveAwayPenaltyGoals}`);
       if (details.length > 0) awayDetails = '\n' + details.join('\n');
     }
@@ -182,6 +188,16 @@ ${matchups
           ? ` (${(m.away_player_names || []).map((n: string, i: number) => `${n}: ${m.away_player_goals?.[i] ?? 0}G`).join(', ')})`
           : '';
       line = `${homePlayerDisplay}${hBreakdown} *${m.home_goals}-${m.away_goals}* ${awayPlayerDisplay}${aBreakdown}`;
+      const matchExtras: string[] = [];
+      if ((Number(m.home_extra_goals) || 0) > 0) {
+        matchExtras.push(`+${Number(m.home_extra_goals)} Extra ${fixture.home_team_name}`);
+      }
+      if ((Number(m.away_extra_goals) || 0) > 0) {
+        matchExtras.push(`+${Number(m.away_extra_goals)} Extra ${fixture.away_team_name}`);
+      }
+      if (matchExtras.length > 0) {
+        line += ` [${matchExtras.join(', ')}]`;
+      }
     } else {
       line = `${homePlayerDisplay} vs ${awayPlayerDisplay}`;
     }

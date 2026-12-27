@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { formatFixtureShareText } from '@/lib/tournament/fixture-share';
 import {
   calculateTripleThreatFixture,
   formatTripleThreatFixtureCopy,
@@ -207,5 +208,34 @@ describe('triple threat per-match extra goals and sub penalties', () => {
     expect(text).toContain('🏠 SENTINELS: (4)'); // Co-op 3 + Solo 1
     expect(text).toContain('✈️ RED HAWKS FC: (4)'); // Duo 3 + Solo 1
     expect(text).toContain('🏆 Winner: DRAW');
+  });
+
+  it('includes per-match extra goals in standard goal-based WhatsApp share totals and breakdown', () => {
+    const text = formatFixtureShareText({
+      fixture: {
+        id: 'SSPSLS19L_leg1_r9_m4',
+        season_id: 'SSPSLS19',
+        round_number: 9,
+        leg: 'first',
+        home_team_name: 'IMMORTALS',
+        away_team_name: 'Sentinels',
+        scoring_system: 'goals',
+        status: 'completed',
+        motm_player_name: 'ANSAF PM',
+      },
+      matchups: [
+        { position: 1, home_player_name: 'GOKUL KRISHNA', away_player_name: 'SHINTO', home_goals: 4, away_goals: 1, match_duration: 8 },
+        { position: 2, home_player_name: 'MUNEER UMMER', away_player_name: 'ANSAF PM', home_goals: 2, away_goals: 5, match_duration: 8 },
+        { position: 3, home_player_name: 'NABEEL', away_player_name: 'SHAMSEAR', home_goals: 2, away_goals: 4, away_extra_goals: 3, match_duration: 6 },
+        { position: 4, home_player_name: 'FARSAN', away_player_name: 'AASHIQ', home_goals: 2, away_goals: 2, match_duration: 6 },
+        { position: 5, home_player_name: 'NISHAL', away_player_name: 'NIHAL MK', home_goals: 1, away_goals: 4, match_duration: 6 },
+      ],
+    });
+
+    expect(text).toContain('Total: *11* goals');
+    expect(text).toContain('Total: *19* goals');
+    expect(text).toContain('Extra/Fine Goals: +3');
+    expect(text).toContain('[+3 Extra Sentinels]');
+    expect(text).toContain('*SENTINELS WON!*');
   });
 });

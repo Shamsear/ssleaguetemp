@@ -2974,6 +2974,10 @@ export default function FixturePage() {
                     const homeSubPenalties = matchups.reduce((sum, m) => sum + (m.home_sub_penalty ?? 0), 0);
                     const awaySubPenalties = matchups.reduce((sum, m) => sum + (m.away_sub_penalty ?? 0), 0);
 
+                    // Calculate per-match extra/fine goals (awarded directly to the team)
+                    const homeExtraGoalsSum = matchups.reduce((sum, m) => sum + (Number(m.home_extra_goals) || 0), 0);
+                    const awayExtraGoalsSum = matchups.reduce((sum, m) => sum + (Number(m.away_extra_goals) || 0), 0);
+
                     const isTT = Boolean(
                       (fixture as any)?.tournament_type === 'triple_threat' ||
                       (fixture as any)?.matchday_format === 'triple_threat' ||
@@ -3009,8 +3013,8 @@ export default function FixturePage() {
                           // Add substitution penalties to matchup scores
                           // home_sub_penalty = penalty awarded TO away (when home subs)
                           // away_sub_penalty = penalty awarded TO home (when away subs)
-                          const homeMatchupScore = (m.home_goals ?? 0) + (m.away_sub_penalty ?? 0);
-                          const awayMatchupScore = (m.away_goals ?? 0) + (m.home_sub_penalty ?? 0);
+                          const homeMatchupScore = (m.home_goals ?? 0) + (Number(m.home_extra_goals) || 0) + (m.away_sub_penalty ?? 0);
+                          const awayMatchupScore = (m.away_goals ?? 0) + (Number(m.away_extra_goals) || 0) + (m.home_sub_penalty ?? 0);
                           
                           if (homeMatchupScore > awayMatchupScore) {
                             homePoints += 3; // Home wins this matchup
@@ -3029,12 +3033,12 @@ export default function FixturePage() {
                       homeTotalScore = homePoints + homeFineGoals;
                       awayTotalScore = awayPoints + awayFineGoals;
                     } else {
-                      // Goal-based scoring (default): Sum of goals + opponent's sub penalties + fines
+                      // Goal-based scoring (default): Sum of goals + extra goals + opponent's sub penalties + fines
                       const homeFineGoals = Number(fixture?.home_penalty_goals ?? homePenaltyGoals ?? 0);
                       const awayFineGoals = Number(fixture?.away_penalty_goals ?? awayPenaltyGoals ?? 0);
 
-                      homeTotalScore = homePlayerGoals + awaySubPenalties + homeFineGoals;
-                      awayTotalScore = awayPlayerGoals + homeSubPenalties + awayFineGoals;
+                      homeTotalScore = homePlayerGoals + homeExtraGoalsSum + awaySubPenalties + homeFineGoals;
+                      awayTotalScore = awayPlayerGoals + awayExtraGoalsSum + homeSubPenalties + awayFineGoals;
                     }
 
                     const homeWonFixture = homeTotalScore > awayTotalScore;
@@ -3090,9 +3094,10 @@ export default function FixturePage() {
                               </div>
                             )}
                             {tournamentSystem === 'goals' && !isTT && (
-                              (awaySubPenalties > 0 || homeFineGoals > 0) && (
+                              (awaySubPenalties > 0 || homeExtraGoalsSum > 0 || homeFineGoals > 0) && (
                                 <div className="text-xs mt-2 opacity-90">
                                   ({homePlayerGoals}
+                                  {homeExtraGoalsSum > 0 && ` +${homeExtraGoalsSum}e`}
                                   {awaySubPenalties > 0 && ` +${awaySubPenalties}s`}
                                   {homeFineGoals > 0 && ` +${homeFineGoals}f`})
                                 </div>
@@ -3120,9 +3125,10 @@ export default function FixturePage() {
                               </div>
                             )}
                             {tournamentSystem === 'goals' && !isTT && (
-                              (homeSubPenalties > 0 || awayFineGoals > 0) && (
+                              (homeSubPenalties > 0 || awayExtraGoalsSum > 0 || awayFineGoals > 0) && (
                                 <div className="text-xs mt-2 opacity-90">
                                   ({awayPlayerGoals}
+                                  {awayExtraGoalsSum > 0 && ` +${awayExtraGoalsSum}e`}
                                   {homeSubPenalties > 0 && ` +${homeSubPenalties}s`}
                                   {awayFineGoals > 0 && ` +${awayFineGoals}f`})
                                 </div>
@@ -5089,9 +5095,10 @@ export default function FixturePage() {
                                   </div>
                                 ) : (
                                   // Show goal breakdown for goal-based system
-                                  (awaySubPenalties > 0 || homePenaltyGoals > 0) && (
+                                  (awaySubPenalties > 0 || homeExtraGoalsSum > 0 || homePenaltyGoals > 0) && (
                                     <div className="text-xs mt-2 opacity-90">
                                       ({homePlayerGoals}
+                                      {homeExtraGoalsSum > 0 && ` +${homeExtraGoalsSum}e`}
                                       {awaySubPenalties > 0 && ` +${awaySubPenalties}s`}
                                       {homePenaltyGoals > 0 && ` +${homePenaltyGoals}f`})
                                     </div>
@@ -5131,9 +5138,10 @@ export default function FixturePage() {
                                   </div>
                                 ) : (
                                   // Show goal breakdown for goal-based system
-                                  (homeSubPenalties > 0 || awayPenaltyGoals > 0) && (
+                                  (homeSubPenalties > 0 || awayExtraGoalsSum > 0 || awayPenaltyGoals > 0) && (
                                     <div className="text-xs mt-2 opacity-90">
                                       ({awayPlayerGoals}
+                                      {awayExtraGoalsSum > 0 && ` +${awayExtraGoalsSum}e`}
                                       {homeSubPenalties > 0 && ` +${homeSubPenalties}s`}
                                       {awayPenaltyGoals > 0 && ` +${awayPenaltyGoals}f`})
                                     </div>
@@ -5147,9 +5155,9 @@ export default function FixturePage() {
                               </div>
                             )}
                             {/* Legend - only show for goal-based system */}
-                            {tournamentSystem === 'goals' && !isTT && (homeSubPenalties > 0 || awaySubPenalties > 0 || homePenaltyGoals > 0 || awayPenaltyGoals > 0) && (
+                            {tournamentSystem === 'goals' && !isTT && (homeSubPenalties > 0 || awaySubPenalties > 0 || homeExtraGoalsSum > 0 || awayExtraGoalsSum > 0 || homePenaltyGoals > 0 || awayPenaltyGoals > 0) && (
                               <div className="text-center text-xs text-gray-600 pt-2 border-t border-gray-300">
-                                s = sub penalty, f = fine
+                                e = extra/fine goal, s = sub penalty, f = fine
                               </div>
                             )}
                             </div>
